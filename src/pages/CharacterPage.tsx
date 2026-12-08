@@ -61,12 +61,12 @@ const SHEET_TABS = [
   { key: 'spells', label: 'Spells' },
   { key: 'inventory', label: 'Inventory' },
   // DM- or player-created companions (familiars, mounts, sidekicks) assigned to
-  // this character — only shown while the character is in a campaign.
+  // this character - only shown while the character is in a campaign.
   { key: 'companions', label: 'Companions' },
   // Player's personal notebook about the campaign's PCs (yourself + the other
-  // players' characters) — only shown while the character is in a campaign.
+  // players' characters) - only shown while the character is in a campaign.
   { key: 'personal', label: 'Personal' },
-  // The campaign notebook lives on its own page (/campaign/:id/notes) — this
+  // The campaign notebook lives on its own page (/campaign/:id/notes) - this
   // "tab" is a navigation link, never the active tab, and has no panel here.
   // Only shown while the character is in a campaign.
   { key: 'notes', label: 'Notes' },
@@ -87,11 +87,11 @@ function classSkillOptions(classData?: ClassData | null): SkillName[] {
 
 // Stable stand-in used only while the store is still loading (first render after a
 // hard refresh, before App's load() effect runs). Lets every hook below run
-// unconditionally — the real "not found" UI is gated at the JSX return, after all
-// hooks — so the character can go undefined→defined without breaking hook order.
+// unconditionally - the real "not found" UI is gated at the JSX return, after all
+// hooks - so the character can go undefineddefined without breaking hook order.
 const EMPTY_CHARACTER: Character = { ...defaultCharacter(''), id: '', createdAt: 0, updatedAt: 0 }
 
-// ── Race change prompt ────────────────────────────────────────────────────────
+// �� Race change prompt ��������������������������������������������������������
 
 interface RacePrompt {
   race: Race
@@ -158,7 +158,7 @@ function RacePromptDialog({
             {choicePools.length > 0 && (
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
-                  Flexible ASI — choose {totalChoicesNeeded} ({asiChoices.length}/{totalChoicesNeeded})
+                  Flexible ASI - choose {totalChoicesNeeded} ({asiChoices.length}/{totalChoicesNeeded})
                 </p>
                 <div className="grid grid-cols-3 gap-1">
                   {ABILITY_ORDER.map(ab => {
@@ -186,11 +186,11 @@ function RacePromptDialog({
             )}
 
             <p className="text-xs text-muted-foreground">
-              Speed: {race.base.speed} ft · Languages: {race.base.languages.join(', ')}
+              Speed: {race.base.speed} ft � Languages: {race.base.languages.join(', ')}
             </p>
 
             <p className="text-xs text-muted-foreground">
-              Bonuses apply to your scores automatically — choose your flexible increases.
+              Bonuses apply to your scores automatically - choose your flexible increases.
             </p>
           </div>
         ) : (
@@ -213,7 +213,7 @@ function RacePromptDialog({
   )
 }
 
-// ── Subrace change prompt ─────────────────────────────────────────────────────
+// �� Subrace change prompt �����������������������������������������������������
 
 function SubracePromptDialog({
   subrace,
@@ -274,7 +274,7 @@ function SubracePromptDialog({
             {choicePools.length > 0 && (
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
-                  Flexible ASI — choose {totalChoicesNeeded} ({asiChoices.length}/{totalChoicesNeeded})
+                  Flexible ASI - choose {totalChoicesNeeded} ({asiChoices.length}/{totalChoicesNeeded})
                 </p>
                 <div className="grid grid-cols-3 gap-1">
                   {ABILITY_ORDER.map(ab => {
@@ -302,7 +302,7 @@ function SubracePromptDialog({
             )}
 
             <p className="text-xs text-muted-foreground">
-              Bonuses apply to your scores automatically — choose your flexible increases.
+              Bonuses apply to your scores automatically - choose your flexible increases.
             </p>
           </div>
         ) : (
@@ -325,7 +325,7 @@ function SubracePromptDialog({
   )
 }
 
-// ── Class onboarding prompt ───────────────────────────────────────────────────
+// �� Class onboarding prompt ���������������������������������������������������
 
 function ClassPromptDialog({
   classData,
@@ -433,7 +433,7 @@ function ClassPromptDialog({
   )
 }
 
-// ── Background onboarding prompt ──────────────────────────────────────────────
+// �� Background onboarding prompt ����������������������������������������������
 
 function BackgroundPromptDialog({
   background,
@@ -573,7 +573,7 @@ function BackgroundPromptDialog({
           )}
 
           <p className="text-xs text-muted-foreground">
-            {background.feature.name}: {background.feature.description.slice(0, 80)}…
+            {background.feature.name}: {background.feature.description.slice(0, 80)}.
           </p>
         </div>
 
@@ -594,7 +594,7 @@ function BackgroundPromptDialog({
   )
 }
 
-// ── Main page ─────────────────────────────────────────────────────────────────
+// �� Main page �����������������������������������������������������������������
 
 export default function CharacterPage() {
   const { id } = useParams<{ id: string }>()
@@ -624,20 +624,20 @@ export default function CharacterPage() {
   const [addClassOpen, setAddClassOpen] = useState(false)
   const [addClassTotalLevel, setAddClassTotalLevel] = useState<number | null>(null)
 
-  // Active top-level tab — per character, session-scoped (sessionStorage), default
+  // Active top-level tab - per character, session-scoped (sessionStorage), default
   // Combat. Only data-state flips on switch; panels never unmount.
   const [activeTab, setActiveTab] = useState<SheetTab>(() => {
     const stored = sessionStorage.getItem(`sheet-tab:${id}`)
     return isSheetTab(stored) ? stored : 'character'
   })
-  // The Personal panel is cloud-backed (roster + notes fetches on mount) —
+  // The Personal panel is cloud-backed (roster + notes fetches on mount) -
   // unlike the local-data panels it mounts only after its tab is first opened,
   // so a sheet visit that never touches it spends no D1 reads. It stays
   // mounted after that (state retention like every other panel).
   const [personalOpened, setPersonalOpened] = useState<boolean>(
     () => sessionStorage.getItem(`sheet-tab:${id}`) === 'personal',
   )
-  // Companions is cloud-backed too — same first-open lazy mount as Personal.
+  // Companions is cloud-backed too - same first-open lazy mount as Personal.
   const [companionsOpened, setCompanionsOpened] = useState<boolean>(
     () => sessionStorage.getItem(`sheet-tab:${id}`) === 'companions',
   )
@@ -656,7 +656,7 @@ export default function CharacterPage() {
     sessionStorage.setItem(`sheet-tab:${id}`, t)
   }
 
-  // Sheet privacy dialog (hide name/class/race — see Character.sheetPrivacy).
+  // Sheet privacy dialog (hide name/class/race - see Character.sheetPrivacy).
   const [privacyOpen, setPrivacyOpen] = useState(false)
 
   useEffect(() => {
@@ -684,7 +684,7 @@ export default function CharacterPage() {
   // The merge is whole-character LWW, so it won't clobber the player's own
   // in-progress edits (their local copy stays newer until they stop editing).
   const campaignId = character?.campaignId ?? null
-  // Viewer's role in this character's campaign — drives the Personal tab's DM
+  // Viewer's role in this character's campaign - drives the Personal tab's DM
   // affordances (delete/publish others' notes); the server re-checks regardless.
   const campaignRole = useCampaignStore(s => s.campaigns.find(c => c.id === campaignId)?.role)
   useEffect(() => {
@@ -710,7 +710,7 @@ export default function CharacterPage() {
 
   // Rules of hooks: every hook below must run on every render, so we must NOT
   // early-return while `character` is still undefined. The store loads in an App
-  // effect, so the first render after a hard refresh has no character yet —
+  // effect, so the first render after a hard refresh has no character yet -
   // returning here then taking the hooks on the next (loaded) render would change
   // the hook count and crash. Derive against a stable empty stand-in until the
   // real record arrives; the "not found" UI is gated at the JSX return, below.
@@ -723,7 +723,7 @@ export default function CharacterPage() {
   const currentRaceData = resolveRace(char.race, setupData?.races, char.customRaces)
 
   // Fold the campaign's DM-created items into the catalog before it reaches both
-  // the derive hook and the EquipmentBlock pickers (merge order: base → campaign →
+  // the derive hook and the EquipmentBlock pickers (merge order: base  campaign 
   // per-character custom, which the inner mergeCustomEquipment applies).
   const sheetCatalog = useMemo(
     () => mergeCampaignEquipment(equipmentCatalog, campaignItems),
@@ -742,8 +742,8 @@ export default function CharacterPage() {
   } = useDerivedSheet(char, sheetData)
 
   // Build class display string:
-  //   single class → "Fighter" (header appends level separately)
-  //   multiclass   → "Fighter 3 / Wizard 2" (levels embedded, header omits total)
+  //   single class  "Fighter" (header appends level separately)
+  //   multiclass    "Fighter 3 / Wizard 2" (levels embedded, header omits total)
   const displayClass = useMemo(() => {
     const classes = char.classes ?? []
     if (classes.length > 1) {
@@ -890,7 +890,7 @@ export default function CharacterPage() {
   function handleRaceSelect(slug: string) {
     if (!character) return
     const race = resolveRace(slug, setupData?.races, character.customRaces)
-    // Racial bonuses are derived from base scores at render time — switching
+    // Racial bonuses are derived from base scores at render time - switching
     // race only swaps the slug, resets recorded picks, and sets the base speed
     save({
       race: slug,
@@ -937,7 +937,7 @@ export default function CharacterPage() {
   // Apply a homebrew race (created or edited via CustomRaceDialog). 'new' selects
   // it as the character's race; 'edit' just upserts the override (same slug wins via
   // resolveRace). Either way set base speed; racial languages and ASIs
-  // derive at render through getRacialBonuses (INV-1) — nothing baked here.
+  // derive at render through getRacialBonuses (INV-1) - nothing baked here.
   function applyCustomRace(race: Race) {
     if (!character) return
     const mode = raceDialog?.mode ?? 'new'
@@ -961,7 +961,7 @@ export default function CharacterPage() {
       // Always show the class picker so the user can level an existing class or multiclass
       setLevelPickerPending(v)
     } else if (v < character.level) {
-      // classes[] is the repo's source of truth — a bare `level` write reverts on reload
+      // classes[] is the repo's source of truth - a bare `level` write reverts on reload
       if ((character.classes?.length ?? 0) > 1) {
         setLevelDownOpen(true)
       } else {
@@ -999,7 +999,7 @@ export default function CharacterPage() {
     setLevelPickerPending(null)
   }
 
-  // The Spells tab needs a class record and the Personal tab needs a campaign —
+  // The Spells tab needs a class record and the Personal tab needs a campaign -
   // treat a stored pick for an unavailable tab as Character (it snaps back once
   // the prerequisite resolves). 'notes' is a navigation link with no panel, so
   // a stale stored 'notes' (from before it became a link) also snaps to Character.
@@ -1015,7 +1015,7 @@ export default function CharacterPage() {
 
   return (
     <div className="min-h-dvh flex flex-col pb-[52px] print:pb-0">
-      {/* Sticky header — character name + tab bar stay visible while the sheet scrolls. */}
+      {/* Sticky header - character name + tab bar stay visible while the sheet scrolls. */}
       <header className="sticky top-0 z-30 border-b border-border bg-background print:static">
         <div className="max-w-2xl mx-auto px-4 py-3 flex items-start gap-3">
           <button
@@ -1025,23 +1025,23 @@ export default function CharacterPage() {
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="flex-1 min-w-0">
-            {/* Decoys render as plain text — a disguise must look like the real thing. */}
+            {/* Decoys render as plain text - a disguise must look like the real thing. */}
             <p className="text-xl font-bold leading-tight truncate">
-              {priv.name ? (priv.nameAs?.trim() || '•••') : character.name}
+              {priv.name ? (priv.nameAs?.trim() || '') : character.name}
             </p>
             <p className="text-sm text-muted-foreground mt-0.5 truncate">
               {priv.class
                 ? (priv.classAs?.trim() ? `${priv.classAs.trim()} ${character.level}` : `Level ${character.level}`)
-                : <>{displayClass ?? '—'}{(character.classes?.length ?? 0) <= 1 && ` ${character.level}`}</>}
+                : <>{displayClass ?? '-'}{(character.classes?.length ?? 0) <= 1 && ` ${character.level}`}</>}
               {priv.race
-                ? (priv.raceAs?.trim() ? ` · ${priv.raceAs.trim()}` : '')
-                : (displayRace ? ` · ${displayRace}` : '')}
+                ? (priv.raceAs?.trim() ? ` � ${priv.raceAs.trim()}` : '')
+                : (displayRace ? ` � ${displayRace}` : '')}
             </p>
           </div>
           <button
             onClick={() => setPrivacyOpen(true)}
             className="flex-none mt-1 text-muted-foreground hover:text-foreground transition-colors print:hidden"
-            title="Sheet privacy — hide name, class, or race"
+            title="Sheet privacy - hide name, class, or race"
             aria-label="Sheet privacy"
           >
             {anyHidden ? <EyeOff className="h-4 w-4" style={{ color: 'var(--color-accent-gold)' }} /> : <Eye className="h-4 w-4" />}
@@ -1061,7 +1061,7 @@ export default function CharacterPage() {
           {SHEET_TABS.map(t => {
             if (t.key === 'spells' && !classRecord) return null
             if ((t.key === 'notes' || t.key === 'personal' || t.key === 'companions') && !character.campaignId) return null
-            // Notes is a link out to the campaign's notes page — it never
+            // Notes is a link out to the campaign's notes page - it never
             // becomes the active tab and controls no panel (no aria-controls).
             // returnTo brings the notes page's back button HERE, not to the
             // campaign page.
@@ -1172,7 +1172,7 @@ export default function CharacterPage() {
             />
           </div>
 
-          {/* Companions assigned to this character — full custom stat blocks with
+          {/* Companions assigned to this character - full custom stat blocks with
               live rolls. Cloud content: same lazy mount + INNER print:hidden as
               the Personal panel below. */}
           <div role="tabpanel" id="sheet-panel-companions" aria-labelledby="sheet-tab-companions" data-state={effectiveTab === 'companions' ? 'active' : 'inactive'}>
@@ -1187,10 +1187,10 @@ export default function CharacterPage() {
             </div>
           </div>
 
-          {/* Personal notebook — notes about the campaign's PCs (yourself +
+          {/* Personal notebook - notes about the campaign's PCs (yourself +
               the other players' characters). Live cloud (and hidden-by-default)
               content must NOT print: print:hidden lives on the INNER div, not
-              the tabpanel — the @media print rule force-shows inactive
+              the tabpanel - the @media print rule force-shows inactive
               tabpanels with !important and would defeat it there. */}
           <div role="tabpanel" id="sheet-panel-personal" aria-labelledby="sheet-tab-personal" data-state={effectiveTab === 'personal' ? 'active' : 'inactive'}>
             <div className="print:hidden">
@@ -1270,7 +1270,7 @@ export default function CharacterPage() {
         onSelect={slug => { save({ alignment: slug }); setActiveList(null) }}
       />
 
-      {/* New-class picker — triggered from the level-up class picker */}
+      {/* New-class picker - triggered from the level-up class picker */}
       <SelectionList
         entries={classEntries.filter(e =>
           !identityClasses.some(c => c.classSlug === e.slug)
@@ -1380,7 +1380,7 @@ export default function CharacterPage() {
         <Dialog open onOpenChange={o => !o && setLevelPickerPending(null)}>
           <DialogContent className="max-w-sm">
             <DialogHeader>
-              <DialogTitle>Level Up — Choose Class</DialogTitle>
+              <DialogTitle>Level Up - Choose Class</DialogTitle>
             </DialogHeader>
             <div className="space-y-2 py-2">
               <p className="text-sm text-muted-foreground mb-3">Which class gains a level?</p>
@@ -1395,7 +1395,7 @@ export default function CharacterPage() {
                   >
                     <span className="font-medium">{slugToTitle(c.classSlug)}</span>
                     <span className="text-sm text-muted-foreground ml-2">
-                      Level {c.level} → {c.level + 1}
+                      Level {c.level}  {c.level + 1}
                     </span>
                   </button>
                 )
@@ -1425,7 +1425,7 @@ export default function CharacterPage() {
         <Dialog open onOpenChange={o => !o && setLevelDownOpen(false)}>
           <DialogContent className="max-w-sm">
             <DialogHeader>
-              <DialogTitle>Level Down — Choose Class</DialogTitle>
+              <DialogTitle>Level Down - Choose Class</DialogTitle>
             </DialogHeader>
             <div className="space-y-2 py-2">
               <p className="text-sm text-muted-foreground mb-3">Which class loses a level?</p>
@@ -1438,7 +1438,7 @@ export default function CharacterPage() {
                 >
                   <span className="font-medium">{slugToTitle(c.classSlug)}</span>
                   <span className="text-sm text-muted-foreground ml-2">
-                    Level {c.level} → {c.level - 1}
+                    Level {c.level}  {c.level - 1}
                   </span>
                 </button>
               ))}
@@ -1450,7 +1450,7 @@ export default function CharacterPage() {
         </Dialog>
       )}
 
-      {/* Sheet privacy — hide identity lines from over-the-shoulder eyes (same
+      {/* Sheet privacy - hide identity lines from over-the-shoulder eyes (same
           motivation as the campaign class disguise, but for this sheet). Saves
           immediately per toggle; display-only, never touches stats or rolls. */}
       <Dialog open={privacyOpen} onOpenChange={o => !o && setPrivacyOpen(false)}>
@@ -1459,10 +1459,10 @@ export default function CharacterPage() {
             <DialogTitle>Sheet Privacy</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Hide identity details on this sheet — for table or screen-share privacy,
+            Hide identity details on this sheet - for table or screen-share privacy,
             like the class disguise in campaigns. Add an optional decoy to appear as a
-            different name, class, or race instead of “Hidden”. Stats and rolls are
-            unaffected — the character keeps its real class under the hood.
+            different name, class, or race instead of "Hidden". Stats and rolls are
+            unaffected - the character keeps its real class under the hood.
           </p>
           <div className="space-y-3">
             {([['name', 'nameAs', 'Hide name'], ['class', 'classAs', 'Hide class & subclass'], ['race', 'raceAs', 'Hide race & subrace']] as const).map(([key, asKey, label]) => (
@@ -1480,7 +1480,7 @@ export default function CharacterPage() {
                   <input
                     type="text"
                     defaultValue={priv[asKey] ?? ''}
-                    placeholder="Appear as… (blank = Hidden)"
+                    placeholder="Appear as. (blank = Hidden)"
                     onBlur={e => save({ sheetPrivacy: { ...priv, [asKey]: e.target.value.trim() || undefined } })}
                     className="ml-6 w-[calc(100%-1.5rem)] bg-[var(--color-surface-2)] border border-border rounded px-2 py-1 text-sm"
                   />
@@ -1500,7 +1500,7 @@ export default function CharacterPage() {
   )
 }
 
-// ── Identity section ──────────────────────────────────────────────────────────
+// �� Identity section ����������������������������������������������������������
 
 type IdentityField = Exclude<IdentityList, ClassIdentityList | null> | ClassIdentityList['field']
 
@@ -1509,7 +1509,7 @@ const IDENTITY_LABELS: Record<IdentityField, string> = {
   background: 'Background', alignment: 'Alignment',
 }
 
-// XP control (xp progression): type the XP you GAINED → it adds to the cumulative
+// XP control (xp progression): type the XP you GAINED  it adds to the cumulative
 // total (carryover is automatic since the total drives the level via the 5e table).
 // When the total earns a higher level than the character currently is, a badge
 // opens the normal class-choosing level-up flow (onLevelChange). Multi-level jumps
@@ -1555,16 +1555,16 @@ function XpControl({
         </button>
       </div>
       <span className="text-[11px] text-muted-foreground tabular-nums">
-        {xp.toLocaleString()} XP{!canLevel && prog ? ` · ${prog.needed.toLocaleString()} to next level` : ''}
+        {xp.toLocaleString()} XP{!canLevel && prog ? ` � ${prog.needed.toLocaleString()} to next level` : ''}
       </span>
       {canLevel && (
         <button
           onClick={() => onLevelChange(character.level + 1)}
           className="text-[11px] font-semibold px-2 py-0.5 rounded animate-pulse"
           style={{ background: 'var(--color-accent-gold)', color: '#000' }}
-          title="You've earned enough XP — choose a class and level up"
+          title="You've earned enough XP - choose a class and level up"
         >
-          Ready to level up! →
+          Ready to level up! 
         </button>
       )}
     </div>
@@ -1674,15 +1674,15 @@ function IdentitySection({
               <IdentityRow label="Class">
                 <IdentityButton
                   value={multiclass ? `${className} ${level}` : className || null}
-                  placeholder="Choose class…"
+                  placeholder="Choose class."
                   onClick={() => handleIdentityClick({ field: 'class', classSlug })}
                 />
               </IdentityRow>
               {options.length > 0 && (
-                <IdentityRow label="Subclass">
+                <IdentityRow label="Subclass" indented>
                   <IdentityButton
                     value={subclassName}
-                    placeholder="Choose subclass…"
+                    placeholder="Choose subclass."
                     onClick={() => handleIdentityClick({ field: 'subclass', classSlug })}
                   />
                 </IdentityRow>
@@ -1698,7 +1698,7 @@ function IdentitySection({
             <div className="flex items-center gap-2">
               <IdentityButton
                 value={displayRace}
-                placeholder="Choose race…"
+                placeholder="Choose race."
                 onClick={() => handleIdentityClick('race')}
               />
               {character.race && (
@@ -1715,10 +1715,10 @@ function IdentitySection({
         </IdentityRow>
 
         {!priv.race && subraceEntries.length > 0 && (
-          <IdentityRow label="Subrace">
+          <IdentityRow label="Subrace" indented>
             <IdentityButton
               value={displaySubrace}
-              placeholder="Choose subrace…"
+              placeholder="Choose subrace."
               onClick={() => handleIdentityClick('subrace')}
             />
           </IdentityRow>
@@ -1727,7 +1727,7 @@ function IdentitySection({
         <IdentityRow label="Background">
           <IdentityButton
             value={displayBackground}
-            placeholder="Choose background…"
+            placeholder="Choose background."
             onClick={() => handleIdentityClick('background')}
           />
         </IdentityRow>
@@ -1735,7 +1735,7 @@ function IdentitySection({
         <IdentityRow label="Alignment">
           <IdentityButton
             value={character.alignment || null}
-            placeholder="Choose alignment…"
+            placeholder="Choose alignment."
             onClick={() => onOpenList('alignment')}
           />
         </IdentityRow>
@@ -1771,7 +1771,7 @@ function IdentitySection({
 
       </div>
 
-      {/* Identity detail popup — shows description with "Change X" action */}
+      {/* Identity detail popup - shows description with "Change X" action */}
       {identityDetail && detailItem && (
         <Dialog open onOpenChange={o => !o && setIdentityDetail(null)}>
           <DialogContent
@@ -1804,7 +1804,7 @@ function IdentitySection({
   )
 }
 
-// Masked identity value — deliberately NOT tappable so a stray tap can't reveal
+// Masked identity value - deliberately NOT tappable so a stray tap can't reveal
 // the real value; unhide via the eye button in the sheet header. A decoy renders
 // as plain text with no hidden-marker (a disguise must look like the real thing).
 function HiddenIdentity({ decoy }: { decoy?: string }) {
@@ -1814,18 +1814,18 @@ function HiddenIdentity({ decoy }: { decoy?: string }) {
   return (
     <span
       className="text-sm text-muted-foreground italic flex items-center gap-1.5"
-      title="Hidden — use the eye button in the header to reveal"
+      title="Hidden - use the eye button in the header to reveal"
     >
       <EyeOff className="h-3 w-3" /> Hidden
     </span>
   )
 }
 
-function IdentityRow({ label, children }: { label: string; children: React.ReactNode }) {
+function IdentityRow({ label, indented, children }: { label: string; indented?: boolean; children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-3 px-4 py-2.5">
+    <div className={`flex items-center gap-3 pe-4 py-2.5 ${indented ? 'ps-8' : 'ps-4'}`}>
       <span className="text-xs text-muted-foreground w-24 flex-none">{label}</span>
-      <div className="flex-1">{children}</div>
+      <div className="min-w-0 flex-1">{children}</div>
     </div>
   )
 }
