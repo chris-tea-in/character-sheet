@@ -958,13 +958,17 @@ export default function CharacterPage() {
   function handleLevelChange(v: number) {
     if (!character) return
     if (v > character.level) {
+      if (!identityClasses.some(entry => entry.classSlug)) {
+        setActiveList({ field: 'class', classSlug: '' })
+        return
+      }
       // Always show the class picker so the user can level an existing class or multiclass
       setLevelPickerPending(v)
     } else if (v < character.level) {
-      // classes[] is the repo's source of truth - a bare `level` write reverts on reload
-      if ((character.classes?.length ?? 0) > 1) {
+      // classes[] is the repo's source of truth — a bare `level` write reverts on reload
+      if (identityClasses.length > 1 || (v === 0 && character.class)) {
         setLevelDownOpen(true)
-      } else {
+      } else if (v >= 1) {
         const updatedClasses = character.classes?.length
           ? [{ ...character.classes[0], level: v }]
           : []
@@ -975,11 +979,42 @@ export default function CharacterPage() {
 
   function handleClassLevelDrop(classIdx: number) {
     if (!character) return
-    const updatedClasses = character.classes.map((c, i) =>
-      i === classIdx ? { ...c, level: c.level - 1 } : c,
-    )
+    const target = identityClasses[classIdx]
+    if (!target) return
+    const removing = target.level === 1
+    const updatedClasses = removing
+      ? identityClasses.filter((_, i) => i !== classIdx)
+      : identityClasses.map((c, i) => i === classIdx ? { ...c, level: c.level - 1 } : c)
+    const primary = updatedClasses[0]
+    const changes: Partial<NewCharacter> = {}
+    if (removing) {
+      const used = { ...character.hitDiceUsedByClass }
+      delete used[target.classSlug]
+      changes.hitDiceUsedByClass = used
+      const choices = { ...character.classFeatureChoices }
+      const resources = { ...character.featureResourcesUsed }
+      for (const feature of [...Object.values(setupData?.classFeatures ?? {}), ...(setupData?.classAbilities ?? [])]) {
+        if (feature.source.classSlug === target.classSlug) {
+          delete choices[feature.key]
+          delete resources[feature.key]
+        }
+      }
+      changes.classFeatureChoices = choices
+      changes.featureResourcesUsed = resources
+      if (classIdx === 0) {
+        const previousSaves = classSavesToAbilities(setupData?.classes[target.classSlug]?.saving_throw_proficiencies ?? [])
+        const newSaves = classSavesToAbilities(setupData?.classes[primary?.classSlug]?.saving_throw_proficiencies ?? [])
+        changes.savingThrowProficiencies = [...new Set([
+          ...character.savingThrowProficiencies.filter(save => !previousSaves.includes(save)),
+          ...newSaves,
+        ])]
+      }
+    }
     save({
-      level: updatedClasses.reduce((s, c) => s + c.level, 0),
+      ...changes,
+      class: primary?.classSlug ?? '',
+      subclass: primary?.subclassSlug ?? null,
+      level: primary ? updatedClasses.reduce((s, c) => s + c.level, 0) : 1,
       classes: updatedClasses,
     })
     setLevelDownOpen(false)
@@ -1420,25 +1455,24 @@ export default function CharacterPage() {
         </Dialog>
       )}
 
-      {/* Level-down class picker: choose which class loses the level (multiclass only) */}
+      {/* Choose which class loses a level, including its last level. */}
       {levelDownOpen && (
         <Dialog open onOpenChange={o => !o && setLevelDownOpen(false)}>
           <DialogContent className="max-w-sm">
             <DialogHeader>
-              <DialogTitle>Level Down - Choose Class</DialogTitle>
+              <DialogTitle>Level Down — Choose Class</DialogTitle>
             </DialogHeader>
             <div className="space-y-2 py-2">
               <p className="text-sm text-muted-foreground mb-3">Which class loses a level?</p>
-              {character.classes.map((c, idx) => (
+              {identityClasses.map((c, idx) => (
                 <button
                   key={idx}
                   onClick={() => handleClassLevelDrop(idx)}
-                  disabled={c.level <= 1}
-                  className="w-full text-left px-4 py-3 rounded-lg border border-border hover:bg-secondary transition-colors disabled:opacity-40"
+                  className="w-full text-left px-4 py-3 rounded-lg border border-border hover:bg-secondary transition-colors"
                 >
-                  <span className="font-medium">{slugToTitle(c.classSlug)}</span>
+                  <span className="font-medium">{slugToTitle(c.classSlug) || 'Unassigned class'}</span>
                   <span className="text-sm text-muted-foreground ml-2">
-                    Level {c.level}  {c.level - 1}
+                    {c.level === 1 ? 'Remove class' : `Level ${c.level} → ${c.level - 1}`}
                   </span>
                 </button>
               ))}
@@ -1741,7 +1775,7 @@ function IdentitySection({
         </IdentityRow>
 
         <IdentityRow label="Level">
-          <StepperField value={character.level} onSave={onLevelChange} min={1} max={20} size="sm" />
+          <StepperField value={character.level} onSave={onLevelChange} min={character.class ? 0 : 1} max={20} size="sm" />
         </IdentityRow>
 
         <IdentityRow label="Progression">
