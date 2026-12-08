@@ -123,6 +123,22 @@ describe('levelUpFeatureChoices — only new picks gained this level', () => {
     expect(man?.delta).toBe(2)
   })
 
+  it('prompts for maneuvers when the Fighter chooses Battle Master at level 3', () => {
+    expect(levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 2, 3, null))
+      .toEqual([{ group: maneuvers, delta: 3 }])
+  })
+
+  it('prompts for all earned maneuvers when the Fighter chooses Battle Master late', () => {
+    expect(levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 7, 8, null))
+      .toEqual([{ group: maneuvers, delta: 5 }])
+  })
+
+  it('counts retained maneuvers toward the limits of a newly selected subclass', () => {
+    expect(levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 2, 3, null, {
+      [maneuvers.key]: ['m0', 'm1'],
+    })).toEqual([{ group: maneuvers, delta: 1 }])
+  })
+
   it('fighter without battle-master subclass gets no maneuver prompt at 7', () => {
     const r = levelUpFeatureChoices(fullCatalog, 'fighter', 'champion', 6, 7)
     expect(r.find(x => x.group.key === 'fighter:battle-master:maneuvers')).toBeUndefined()

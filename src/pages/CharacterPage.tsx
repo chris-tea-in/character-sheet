@@ -40,15 +40,16 @@ import {
 } from '@/lib/characterSetup'
 import { SKILL_DISPLAY_MAP } from '@/lib/dice'
 import { cn } from '@/lib/utils'
-import { ALL_LANGUAGES, toSkillName, parseBackgroundSkills, backgroundGrantedSkills } from '@/lib/characterSetup'
+import { ALL_LANGUAGES, toSkillName, parseBackgroundSkills } from '@/lib/characterSetup'
 import type { SetupData } from '@/lib/data'
 import type { ClassData, Race, Subrace, Background, EquipmentData, FeatData } from '@/types/data'
 import { defaultCharacter } from '@/types/character'
-import type { AbilityName, Character, NewCharacter, SkillName } from '@/types/character'
+import type { AbilityName, Character, ClassEntry, NewCharacter, SkillName } from '@/types/character'
 import type { SelectionEntry } from '@/components/SelectionList'
 import type { DetailItem } from '@/types/detail-item'
 
-type IdentityList = 'class' | 'subclass' | 'race' | 'subrace' | 'background' | 'alignment' | null
+type ClassIdentityList = { field: 'class' | 'subclass'; classSlug: string }
+type IdentityList = ClassIdentityList | 'race' | 'subrace' | 'background' | 'alignment' | null
 
 // Top-level sheet tabs. Every panel stays MOUNTED (block state survives switches;
 // print shows all); inactive panels hide via the app-level
@@ -75,6 +76,13 @@ const isSheetTab = (v: string | null): v is SheetTab => SHEET_TABS.some(t => t.k
 
 function classSavesToAbilities(saves: string[]): AbilityName[] {
   return saves.map(s => ABILITY_FULL_TO_SHORT[s.toLowerCase()]).filter(Boolean) as AbilityName[]
+}
+
+function classSkillOptions(classData?: ClassData | null): SkillName[] {
+  const options = classData?.skill_choices.options ?? []
+  return options.some(option => option.trim().toLowerCase() === 'any')
+    ? Object.keys(SKILL_DISPLAY_MAP) as SkillName[]
+    : options.map(toSkillName).filter((skill): skill is SkillName => skill !== null)
 }
 
 // Stable stand-in used only while the store is still loading (first render after a
@@ -321,31 +329,31 @@ function SubracePromptDialog({
 
 function ClassPromptDialog({
   classData,
+  existingSkills,
   onApply,
   onSkip,
 }: {
   classData: ClassData
+  existingSkills: Character['skillProficiencies']
   onApply: (skillProficiencies: Partial<Record<SkillName, 'proficient'>>) => void
   onSkip: () => void
 }) {
-  const rawOpts = classData.skill_choices.options
-  const skillOptions: SkillName[] = rawOpts.some(o => o.trim().toLowerCase() === 'any')
-    ? (Object.keys(SKILL_DISPLAY_MAP) as SkillName[])
-    : rawOpts.map(o => toSkillName(o)).filter(Boolean) as SkillName[]
-  const count = classData.skill_choices.count
+  const skillOptions = classSkillOptions(classData).filter(skill => !existingSkills[skill])
+  const count = Math.min(classData.skill_choices.count, skillOptions.length)
   const [selected, setSelected] = useState<SkillName[]>([])
+  const validSelections = selected.filter(skill => skillOptions.includes(skill))
 
   function toggle(skill: SkillName) {
-    if (selected.includes(skill)) {
-      setSelected(s => s.filter(x => x !== skill))
-    } else if (selected.length < count) {
-      setSelected(s => [...s, skill])
+    if (validSelections.includes(skill)) {
+      setSelected(validSelections.filter(option => option !== skill))
+    } else if (validSelections.length < count) {
+      setSelected([...validSelections, skill])
     }
   }
 
   function handleApply() {
     const profs: Partial<Record<SkillName, 'proficient'>> = {}
-    for (const s of selected) profs[s] = 'proficient'
+    for (const skill of validSelections) profs[skill] = 'proficient'
     onApply(profs)
   }
 
@@ -385,14 +393,14 @@ function ClassPromptDialog({
             )}
           </div>
 
-          <div>
+          {count > 0 && <div>
             <p className="text-xs font-semibold text-muted-foreground mb-1">
-              Choose {count} skill{count > 1 ? 's' : ''} ({selected.length}/{count})
+              Choose {count} skill{count > 1 ? 's' : ''} ({validSelections.length}/{count})
             </p>
             <div className="grid grid-cols-2 gap-1">
               {skillOptions.map(skill => {
-                const chosen = selected.includes(skill)
-                const disabled = !chosen && selected.length >= count
+                const chosen = validSelections.includes(skill)
+                const disabled = !chosen && validSelections.length >= count
                 return (
                   <button
                     key={skill}
@@ -411,12 +419,12 @@ function ClassPromptDialog({
                 )
               })}
             </div>
-          </div>
+          </div>}
         </div>
 
         <DialogFooter>
           <Button variant="ghost" onClick={onSkip}>Skip</Button>
-          <Button onClick={handleApply} disabled={selected.length < count}>
+          <Button onClick={handleApply} disabled={validSelections.length < count}>
             Apply
           </Button>
         </DialogFooter>
@@ -602,7 +610,7 @@ export default function CharacterPage() {
   const [activeList, setActiveList] = useState<IdentityList>(null)
   const [racePrompt, setRacePrompt] = useState<RacePrompt | null>(null)
   const [subracePrompt, setSubracePrompt] = useState<Subrace | null>(null)
-  const [classPrompt, setClassPrompt] = useState<ClassData | null>(null)
+  const [classPrompt, setClassPrompt] = useState<{ characterId: string; classData: ClassData } | null>(null)
   const [backgroundPrompt, setBackgroundPrompt] = useState<Background | null>(null)
   const [raceDialog, setRaceDialog] = useState<{ mode: 'new' | 'edit'; base: Race | null } | null>(null)
   const [levelUpTarget, setLevelUpTarget] = useState<{
@@ -762,12 +770,23 @@ export default function CharacterPage() {
     }))
   }, [currentRaceData])
 
-  const subclassEntries: SelectionEntry[] = useMemo(() => {
-    if (!setupData || !char.class) return []
-    return Object.values(setupData.subclasses)
-      .filter(s => s.classSlug === char.class && char.level >= s.choiceLevel)
-      .map(s => ({ slug: s.subclassSlug, detail: subclassToDetailItem(s) }))
-  }, [setupData, char.class, char.level])
+  const identityClasses = useMemo(() => char.classes?.length
+    ? char.classes
+    : [{ classSlug: char.class, subclassSlug: char.subclass, level: char.level }],
+  [char.classes, char.class, char.subclass, char.level])
+
+  const subclassesByClass = useMemo(() => {
+    const levels = new Map(identityClasses.map(entry => [entry.classSlug, entry.level]))
+    const byClass = new Map<string, SelectionEntry[]>()
+    for (const subclass of Object.values(setupData?.subclasses ?? {})) {
+      const level = levels.get(subclass.classSlug)
+      if (level === undefined || level < subclass.choiceLevel) continue
+      const entries = byClass.get(subclass.classSlug) ?? []
+      entries.push({ slug: subclass.subclassSlug, detail: subclassToDetailItem(subclass) })
+      byClass.set(subclass.classSlug, entries)
+    }
+    return byClass
+  }, [setupData, identityClasses])
 
   const raceEntries: SelectionEntry[] = useMemo(() => {
     if (!setupData) return []
@@ -813,50 +832,59 @@ export default function CharacterPage() {
     )
   }
 
-  function handleClassSelect(slug: string) {
-    if (!character) return
-    const cls = setupData?.classes[slug]
+  const classList = typeof activeList === 'object' ? activeList : null
+  const classIndex = classList ? identityClasses.findIndex(entry => entry.classSlug === classList.classSlug) : -1
+  const selectedClass = character.sheetPrivacy?.class ? undefined : identityClasses[classIndex]
+  const subclassEntries = selectedClass ? subclassesByClass.get(selectedClass.classSlug) ?? [] : []
+  const otherClasses = new Set(identityClasses.filter((_, index) => index !== classIndex).map(entry => entry.classSlug))
 
-    // Drop only skills attributable to the old class's pick list; keep
-    // background-granted skills and anything else (feats, manual dots).
-    const oldClassSkills = new Set(
-      (classRecord?.skill_choices.options ?? [])
-        .map(toSkillName)
-        .filter((s): s is SkillName => s !== null),
-    )
-    const bgSkills = new Set(
-      backgroundGrantedSkills(
-        setupData?.backgrounds[character.background]?.skill_proficiencies ?? [],
-        character.skillProficiencies,
-      ),
-    )
-    const keptSkills = Object.fromEntries(
-      Object.entries(character.skillProficiencies).filter(
-        ([skill]) => !oldClassSkills.has(skill as SkillName) || bgSkills.has(skill as SkillName),
-      ),
-    )
-
-    // classes[] is the source of truth in the repo — keep it in sync with the
-    // legacy class/subclass columns or the change reverts on reload (BUG-34)
-    const updatedClasses = character.classes?.length
-      ? character.classes.map((c, i) =>
-          i === 0 ? { classSlug: slug, subclassSlug: null, level: c.level } : c)
-      : [{ classSlug: slug, subclassSlug: null, level: character.level }]
-
-    const changes: Partial<NewCharacter> = {
-      class: slug, subclass: null, classes: updatedClasses, skillProficiencies: keptSkills,
-    }
-    if (cls) {
-      changes.savingThrowProficiencies = classSavesToAbilities(cls.saving_throw_proficiencies)
-      const grantedTools = cls.tool_proficiencies ?? []
-      if (grantedTools.length > 0) {
-        const existing = character?.toolProficiencies ?? []
-        changes.toolProficiencies = [...new Set([...existing, ...grantedTools])]
-      }
-    }
-    save(changes)
+  async function handleClassSelect(slug: string) {
     setActiveList(null)
-    if (cls) setClassPrompt(cls)
+    const cls = setupData?.classes[slug]
+    if (!character || !selectedClass || !cls || slug === selectedClass.classSlug || otherClasses.has(slug)) return
+
+    const classes = identityClasses.map((entry, index) => index === classIndex
+      ? { ...entry, classSlug: slug, subclassSlug: null }
+      : entry)
+    if (classIndex > 0) {
+      save({ classes })
+      return
+    }
+
+    // The starting class supplies the save and skill picks. Protect ambiguous
+    // skill sources that belong to a background, expertise, or a surviving class.
+    const oldClassSkills = new Set(setupData?.classes[selectedClass.classSlug]?.skill_choices.options.map(toSkillName))
+    const keptSkills = new Set([
+      ...backgroundSkills,
+      ...classRecords.slice(1).flatMap(classSkillOptions),
+    ])
+    const skillProficiencies = Object.fromEntries(
+      Object.entries(character.skillProficiencies).filter(([skill, proficiency]) =>
+        proficiency === 'expertise' || !oldClassSkills.has(skill as SkillName) || keptSkills.has(skill as SkillName)),
+    )
+    const grantedTools = cls.tool_proficiencies ?? []
+    await update(character.id, {
+      class: slug,
+      subclass: null,
+      classes,
+      skillProficiencies,
+      savingThrowProficiencies: classSavesToAbilities(cls.saving_throw_proficiencies),
+      ...(grantedTools.length > 0
+        ? { toolProficiencies: [...new Set([...character.toolProficiencies, ...grantedTools])] }
+        : {}),
+    })
+    const updated = useCharacterStore.getState().characters.find(entry => entry.id === character.id)
+    if (updated?.classes[0]?.classSlug === slug) setClassPrompt({ characterId: character.id, classData: cls })
+  }
+
+  function handleSubclassSelect(slug: string) {
+    setActiveList(null)
+    if (!selectedClass || slug === selectedClass.subclassSlug || !subclassEntries.some(entry => entry.slug === slug)) return
+
+    const classes = identityClasses.map((entry, index) => index === classIndex
+      ? { ...entry, subclassSlug: slug }
+      : entry)
+    save(classIndex === 0 ? { classes, subclass: slug } : { classes })
   }
 
   function handleRaceSelect(slug: string) {
@@ -959,7 +987,7 @@ export default function CharacterPage() {
 
   function handleClassLevelPick(classIdx: number) {
     if (levelPickerPending === null || !character) return
-    const chosen = character.classes[classIdx]
+    const chosen = identityClasses[classIdx]
     const cls = setupData?.classes[chosen.classSlug]
     if (cls) {
       setLevelUpTarget({
@@ -1079,12 +1107,12 @@ export default function CharacterPage() {
             <IdentitySection
               character={character}
               setupData={setupData}
-              displayClass={displayClass}
+              identityClasses={identityClasses}
               displayRace={displayRace}
               displaySubrace={displaySubrace}
               subraceEntries={subraceEntries}
               currentRaceData={currentRaceData}
-              subclassEntries={subclassEntries}
+              subclassesByClass={subclassesByClass}
               onOpenList={setActiveList}
               onSave={save}
               onLevelChange={handleLevelChange}
@@ -1181,26 +1209,20 @@ export default function CharacterPage() {
 
       {/* Selection lists */}
       <SelectionList
-        entries={classEntries}
-        value={character.class}
+        entries={classEntries.filter(entry => !otherClasses.has(entry.slug))}
+        value={selectedClass?.classSlug ?? ''}
         title="Choose Class"
-        open={activeList === 'class'}
+        open={!!selectedClass && classList?.field === 'class'}
         onClose={() => setActiveList(null)}
         onSelect={handleClassSelect}
       />
       <SelectionList
         entries={subclassEntries}
-        value={character.subclass ?? ''}
+        value={selectedClass?.subclassSlug ?? ''}
         title="Choose Subclass"
-        open={activeList === 'subclass'}
+        open={subclassEntries.length > 0 && classList?.field === 'subclass'}
         onClose={() => setActiveList(null)}
-        onSelect={slug => {
-          const updatedClasses = character.classes?.length
-            ? character.classes.map((c, i) => (i === 0 ? { ...c, subclassSlug: slug } : c))
-            : [{ classSlug: character.class, subclassSlug: slug, level: character.level }]
-          save({ subclass: slug, classes: updatedClasses })
-          setActiveList(null)
-        }}
+        onSelect={handleSubclassSelect}
       />
       <SelectionList
         entries={raceEntries}
@@ -1251,7 +1273,7 @@ export default function CharacterPage() {
       {/* New-class picker — triggered from the level-up class picker */}
       <SelectionList
         entries={classEntries.filter(e =>
-          !character.classes.some(c => c.classSlug === e.slug)
+          !identityClasses.some(c => c.classSlug === e.slug)
         )}
         value=""
         title="Add New Class"
@@ -1290,11 +1312,12 @@ export default function CharacterPage() {
         />
       )}
 
-      {classPrompt && (
+      {classPrompt?.characterId === character.id && classPrompt.classData.slug === character.class && !priv.class && (
         <ClassPromptDialog
-          classData={classPrompt}
+          classData={classPrompt.classData}
+          existingSkills={derived.effectiveSkillProficiencies}
           onApply={profs => {
-            save({ skillProficiencies: { ...character.skillProficiencies, ...profs } })
+            if (Object.keys(profs).length > 0) save({ skillProficiencies: { ...character.skillProficiencies, ...profs } })
             setClassPrompt(null)
           }}
           onSkip={() => setClassPrompt(null)}
@@ -1317,7 +1340,7 @@ export default function CharacterPage() {
       )}
 
       {levelUpTarget !== null && (() => {
-        const slug = levelUpTarget.newClassSlug ?? character.classes?.[levelUpTarget.classIdx]?.classSlug
+        const slug = levelUpTarget.newClassSlug ?? identityClasses[levelUpTarget.classIdx]?.classSlug
         const targetRecord = slug ? (setupData?.classes[slug] ?? null) : classRecord
         if (!targetRecord) return null
         return (
@@ -1327,21 +1350,22 @@ export default function CharacterPage() {
             classRecord={targetRecord}
             newLevel={levelUpTarget.newClassLevel}
             newTotalLevel={levelUpTarget.newTotalLevel}
+            subclasses={setupData?.subclasses}
             classFeatures={setupData?.classFeatures ?? null}
             open
             onClose={() => setLevelUpTarget(null)}
-            onApply={changes => {
-              let updatedClasses = character.classes ?? []
+            onApply={(changes, subclassSlug) => {
+              let updatedClasses = identityClasses
               if (levelUpTarget.newClassSlug) {
                 // Adding a brand-new class at level 1
                 updatedClasses = [
                   ...updatedClasses,
-                  { classSlug: levelUpTarget.newClassSlug, subclassSlug: null, level: 1 },
+                  { classSlug: levelUpTarget.newClassSlug, subclassSlug, level: levelUpTarget.newClassLevel },
                 ]
               } else {
                 // Leveling up an existing class
                 updatedClasses = updatedClasses.map((c, i) =>
-                  i === levelUpTarget.classIdx ? { ...c, level: levelUpTarget.newClassLevel } : c
+                  i === levelUpTarget.classIdx ? { ...c, subclassSlug, level: levelUpTarget.newClassLevel } : c
                 )
               }
               save({ ...changes, classes: updatedClasses })
@@ -1360,7 +1384,7 @@ export default function CharacterPage() {
             </DialogHeader>
             <div className="space-y-2 py-2">
               <p className="text-sm text-muted-foreground mb-3">Which class gains a level?</p>
-              {character.classes.map((c, idx) => {
+              {identityClasses.map((c, idx) => {
                 const cls = setupData?.classes[c.classSlug]
                 return (
                   <button
@@ -1478,7 +1502,7 @@ export default function CharacterPage() {
 
 // ── Identity section ──────────────────────────────────────────────────────────
 
-type IdentityField = Exclude<IdentityList, null>
+type IdentityField = Exclude<IdentityList, ClassIdentityList | null> | ClassIdentityList['field']
 
 const IDENTITY_LABELS: Record<IdentityField, string> = {
   class: 'Class', subclass: 'Subclass', race: 'Race', subrace: 'Subrace',
@@ -1550,54 +1574,55 @@ function XpControl({
 function IdentitySection({
   character,
   setupData,
-  displayClass,
+  identityClasses,
   displayRace,
   displaySubrace,
   subraceEntries,
   currentRaceData,
-  subclassEntries,
+  subclassesByClass,
   onOpenList,
   onSave,
   onLevelChange,
   onCustomizeRace,
 }: {
-  character: ReturnType<typeof useCharacterStore.getState>['characters'][number]
+  character: Character
   setupData: SetupData | null
-  displayClass: string | null
+  identityClasses: ClassEntry[]
   displayRace: string | null
   displaySubrace: string | null
   subraceEntries: SelectionEntry[]
   currentRaceData: Race | null
-  subclassEntries: SelectionEntry[]
+  subclassesByClass: Map<string, SelectionEntry[]>
   onOpenList: (list: IdentityList) => void
   onSave: (changes: Partial<NewCharacter>) => void
   onLevelChange: (v: number) => void
   onCustomizeRace: () => void
 }) {
-  const [identityDetail, setIdentityDetail] = useState<{
-    field: IdentityField
-    item: DetailItem
-  } | null>(null)
+  const [identityDetail, setIdentityDetail] = useState<IdentityList>(null)
 
   // Sheet privacy masks (see Character.sheetPrivacy): hidden rows show a stub
   // and stop being tappable, so a stray tap can't reveal the value. Unhide via
   // the eye button in the sheet header.
   const priv = character.sheetPrivacy ?? {}
 
-  const displaySubclass = character.subclass
-    ? (setupData?.subclasses[`${character.class}:${character.subclass}`]?.name ?? slugToTitle(character.subclass))
-    : null
+  const multiclass = identityClasses.length > 1
   const displayBackground = character.background
     ? (setupData?.backgrounds[character.background]?.name?.replace(/^Background:\s*/i, '') ?? slugToTitle(character.background))
     : null
 
-  function getDetailItem(field: IdentityField): DetailItem | null {
+  function getDetailItem(field: NonNullable<IdentityList>): DetailItem | null {
     if (!setupData) return null
-    if (field === 'class' && character.class) {
-      const cls = setupData.classes[character.class]
-      return cls ? classToDetailItem(cls) : null
+    if (typeof field === 'object') {
+      if (priv.class) return null
+      const entry = identityClasses.find(entry => entry.classSlug === field.classSlug)
+      if (!entry) return null
+      if (field.field === 'class') {
+        const cls = setupData.classes[entry.classSlug]
+        return cls ? classToDetailItem(cls) : null
+      }
+      return subclassesByClass.get(entry.classSlug)?.find(option => option.slug === entry.subclassSlug)?.detail ?? null
     }
-    if (field === 'race' && character.race) {
+    if (field === 'race' && character.race && !priv.race) {
       const race = resolveRace(character.race, setupData.races, character.customRaces)
       return race ? raceToDetailItem(race) : null
     }
@@ -1605,32 +1630,27 @@ function IdentitySection({
       const bg = setupData.backgrounds[character.background]
       return bg ? backgroundToDetailItem(bg) : null
     }
-    if (field === 'subclass' && character.class && character.subclass) {
-      const sub = setupData.subclasses[`${character.class}:${character.subclass}`]
-      return sub ? subclassToDetailItem(sub) : null
-    }
-    if (field === 'subrace' && character.subrace && currentRaceData) {
+    if (field === 'subrace' && character.subrace && currentRaceData && !priv.race) {
       const sub = currentRaceData.subraces.find(s => toSubraceSlug(s.name) === character.subrace)
       return sub ? subraceToDetailItem(sub, currentRaceData.name) : null
     }
     return null
   }
 
-  function handleIdentityClick(field: IdentityField) {
-    const item = getDetailItem(field)
-    if (item) {
-      setIdentityDetail({ field, item })
+  function handleIdentityClick(field: NonNullable<IdentityList>) {
+    if (getDetailItem(field)) {
+      setIdentityDetail(field)
     } else {
       onOpenList(field)
     }
   }
 
   function handleChangeFromDetail() {
-    if (!identityDetail) return
-    const field = identityDetail.field
     setIdentityDetail(null)
-    onOpenList(field)
+    onOpenList(identityDetail)
   }
+
+  const detailItem = identityDetail && getDetailItem(identityDetail)
 
   return (
     <section>
@@ -1640,48 +1660,36 @@ function IdentitySection({
       <div className="rounded-lg border border-border bg-card divide-y divide-border">
 
         {priv.class ? (
-          <IdentityRow label={(character.classes?.length ?? 0) > 1 && !priv.classAs?.trim() ? 'Classes' : 'Class'}>
+          <IdentityRow label={multiclass && !priv.classAs?.trim() ? 'Classes' : 'Class'}>
             <HiddenIdentity decoy={priv.classAs} />
           </IdentityRow>
-        ) : (character.classes?.length ?? 0) > 1 ? (
-          <>
-            {character.classes.map((ce, idx) => {
-              const subName = ce.subclassSlug
-                ? (setupData?.subclasses[`${ce.classSlug}:${ce.subclassSlug}`]?.name ?? slugToTitle(ce.subclassSlug))
-                : null
-              return (
-                <IdentityRow key={idx} label={idx === 0 ? 'Classes' : ''}>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">{slugToTitle(ce.classSlug)} {ce.level}</span>
-                    {subName && (
-                      <span className="text-xs text-muted-foreground">({subName})</span>
-                    )}
-                  </div>
-                </IdentityRow>
-              )
-            })}
-          </>
-        ) : (
-          <>
-            <IdentityRow label="Class">
-              <IdentityButton
-                value={displayClass}
-                placeholder="Choose class…"
-                onClick={() => handleIdentityClick('class')}
-              />
-            </IdentityRow>
-
-            {subclassEntries.length > 0 && (
-              <IdentityRow label="Subclass">
+        ) : identityClasses.map(({ classSlug, subclassSlug, level }) => {
+          const className = slugToTitle(classSlug)
+          const options = subclassesByClass.get(classSlug) ?? []
+          const subclassName = subclassSlug
+            ? options.find(option => option.slug === subclassSlug)?.detail.name ?? slugToTitle(subclassSlug)
+            : null
+          return (
+            <div key={classSlug} className="divide-y divide-border">
+              <IdentityRow label="Class">
                 <IdentityButton
-                  value={displaySubclass}
-                  placeholder="Choose subclass…"
-                  onClick={() => handleIdentityClick('subclass')}
+                  value={multiclass ? `${className} ${level}` : className || null}
+                  placeholder="Choose class…"
+                  onClick={() => handleIdentityClick({ field: 'class', classSlug })}
                 />
               </IdentityRow>
-            )}
-          </>
-        )}
+              {options.length > 0 && (
+                <IdentityRow label="Subclass">
+                  <IdentityButton
+                    value={subclassName}
+                    placeholder="Choose subclass…"
+                    onClick={() => handleIdentityClick({ field: 'subclass', classSlug })}
+                  />
+                </IdentityRow>
+              )}
+            </div>
+          )
+        })}
 
         <IdentityRow label="Race">
           {priv.race ? (
@@ -1764,29 +1772,29 @@ function IdentitySection({
       </div>
 
       {/* Identity detail popup — shows description with "Change X" action */}
-      {identityDetail && (
+      {identityDetail && detailItem && (
         <Dialog open onOpenChange={o => !o && setIdentityDetail(null)}>
           <DialogContent
             aria-describedby={undefined}
             className="flex flex-col p-0 gap-0 max-h-[90dvh] sm:max-w-lg"
           >
             <DialogHeader className="flex-none px-6 pt-6 pb-4 border-b border-border">
-              <DialogTitle className="text-xl pr-6">{identityDetail.item.name}</DialogTitle>
-              {identityDetail.item.subtitle && (
+              <DialogTitle className="text-xl pr-6">{detailItem.name}</DialogTitle>
+              {detailItem.subtitle && (
                 <p className="text-sm mt-1" style={{ color: 'var(--color-accent-gold)' }}>
-                  {identityDetail.item.subtitle}
+                  {detailItem.subtitle}
                 </p>
               )}
             </DialogHeader>
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-              <DetailBody item={identityDetail.item} />
+              <DetailBody item={detailItem} />
             </div>
             <DialogFooter className="flex-none px-6 py-4 border-t border-border">
               <Button variant="ghost" size="sm" onClick={() => setIdentityDetail(null)}>
                 Back
               </Button>
               <Button size="sm" onClick={handleChangeFromDetail}>
-                Change {IDENTITY_LABELS[identityDetail.field]}
+                Change {IDENTITY_LABELS[typeof identityDetail === 'object' ? identityDetail.field : identityDetail]}
               </Button>
             </DialogFooter>
           </DialogContent>

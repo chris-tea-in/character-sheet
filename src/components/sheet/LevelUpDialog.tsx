@@ -8,7 +8,7 @@ import { SelectionList } from '@/components/SelectionList'
 import { DetailPopup } from '@/components/DetailPopup'
 import { StepperField } from './StepperField'
 import { abilityModifier, proficiencyBonus, rollDie, SKILL_ABILITY_MAP } from '@/lib/dice'
-import { parseHitDie, toggleAsiSelection, ABILITY_ORDER, ABILITY_SHORT, ABILITY_FULL_TO_SHORT } from '@/lib/characterSetup'
+import { parseHitDie, subclassToDetailItem, toggleAsiSelection, ABILITY_ORDER, ABILITY_SHORT, ABILITY_FULL_TO_SHORT } from '@/lib/characterSetup'
 import { LEVEL_GROUP_ORDER, spellGroup, componentStr } from '@/lib/spells'
 import { getSpellcastingInfo, getSpellsKnownIncrease, isSpellbookCaster, parseClassSlots } from '@/lib/spellcasting'
 import {
@@ -19,7 +19,7 @@ import { loadFeatsData, loadSpellsData } from '@/lib/data'
 import { levelUpFeatureChoices, meetsFeatureOptionPrereqs, allSelectedOptionSlugs } from '@/lib/classFeatures'
 import type { SpellLevel } from '@/lib/spellcasting'
 import type { DieType } from '@/types/dice'
-import type { ClassData, SpellData, FeatData, ClassFeatureData, FeatureOption } from '@/types/data'
+import type { ClassData, SpellData, FeatData, ClassFeatureData, FeatureOption, SubclassData } from '@/types/data'
 import type { Abilities, AbilityName, SkillName, Character, NewCharacter } from '@/types/character'
 import type { SelectionEntry } from '@/components/SelectionList'
 import { cn } from '@/lib/utils'
@@ -31,10 +31,11 @@ interface Props {
   classRecord: ClassData
   newLevel: number       // new level for THIS class (used for feature/spell lookups)
   newTotalLevel?: number // new total character level (stored as character.level); defaults to newLevel
+  subclasses?: Record<string, SubclassData>
   classFeatures?: ClassFeatureData | null  // selectable-feature groups (for new-pick prompts)
   open: boolean
   onClose: () => void
-  onApply: (changes: Partial<NewCharacter>) => void
+  onApply: (changes: Partial<NewCharacter>, subclassSlug: string | null) => void
 }
 
 function featureOptionToDetail(opt: FeatureOption) {
@@ -61,7 +62,7 @@ function Section({ title, children, accent }: { title: string; children: React.R
   )
 }
 
-export function LevelUpDialog({ character, effectiveAbilities, classRecord, newLevel, newTotalLevel, classFeatures, open, onClose, onApply }: Props) {
+export function LevelUpDialog({ character, effectiveAbilities, classRecord, newLevel, newTotalLevel, subclasses, classFeatures, open, onClose, onApply }: Props) {
   const storedLevel = newTotalLevel ?? newLevel
   const [allSpells, setAllSpells] = useState<Record<string, SpellData>>({})
   const [allFeats, setAllFeats] = useState<Record<string, FeatData>>({})
@@ -79,6 +80,8 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
   const [spellBrowseAll, setSpellBrowseAll] = useState(false)
   const [spellPickerOpen, setSpellPickerOpen] = useState(false)
   const [cantripPickerOpen, setCantripPickerOpen] = useState(false)
+  const [chosenSubclass, setChosenSubclass] = useState<string | null>(null)
+  const [subclassPickerOpen, setSubclassPickerOpen] = useState(false)
   // Newly chosen feature options this level-up, keyed by group key
   const [featurePicks, setFeaturePicks] = useState<Record<string, string[]>>({})
   const [featurePickerKey, setFeaturePickerKey] = useState<string | null>(null)
@@ -94,23 +97,27 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
   const newFeatures = newEntry?.features ?? []
   const isASILevel = newFeatures.some(f => f.toLowerCase().includes('ability score improvement'))
 
-  // For multiclass characters use this class's own level, not the total character level.
-  // When leveling INTO a brand-new class it isn't in classes[] yet (appended on apply),
-  // so its old level is 0 — mirroring featureOldLevel below. Falling back to the total
-  // made getSpellsKnownIncrease compute max(0, known@1 − known@total) = 0, granting zero
-  // spells/cantrips (BUG-94). The character.level fallback now only covers a legacy
-  // empty classes[] (single-class characters whose array was never populated).
-  const existingClassLevel = character.classes?.find(c => c.classSlug === classRecord.slug)?.level
-  const currentClassLevel = existingClassLevel ?? (character.classes?.length ? 0 : character.level)
-  const thisClassSubclass = character.classes?.find(c => c.classSlug === classRecord.slug)?.subclassSlug ?? character.subclass ?? null
+  // A newly added class starts at level 0 with no subclass. Legacy fields are
+  // only relevant for a single-class record without a populated classes array.
+  const existingClass = character.classes?.find(c => c.classSlug === classRecord.slug)
+  const isLegacyClass = !character.classes?.length && character.class === classRecord.slug
+  const currentClassLevel = existingClass?.level ?? (isLegacyClass ? character.level : 0)
+  const currentSubclass = (isLegacyClass ? character.subclass : existingClass?.subclassSlug) || null
+  const subclassEntries = useMemo(() => {
+    if (currentSubclass) return []
+    return Object.values(subclasses ?? {})
+      .filter(sub => sub.classSlug === classRecord.slug && sub.choiceLevel <= newLevel)
+      .map(sub => ({ slug: sub.subclassSlug, detail: subclassToDetailItem(sub) }))
+  }, [classRecord.slug, currentSubclass, newLevel, subclasses])
+  const selectedSubclass = subclassEntries.find(entry => entry.slug === chosenSubclass)
+  const nextSubclass = currentSubclass ?? selectedSubclass?.slug ?? null
 
-  // Feature-choice groups that gain new picks this level-up (owning class + subclass
-  // match). Old level is 0 when multiclassing INTO this class (not yet in classes[]),
-  // so a first-level feature (e.g. Fighting Style) still prompts.
-  const featureOldLevel = character.classes?.find(c => c.classSlug === classRecord.slug)?.level ?? 0
   const featureGroups = useMemo(
-    () => levelUpFeatureChoices(classFeatures, classRecord.slug, thisClassSubclass, featureOldLevel, newLevel),
-    [classFeatures, classRecord.slug, thisClassSubclass, featureOldLevel, newLevel],
+    () => levelUpFeatureChoices(
+      classFeatures, classRecord.slug, nextSubclass, currentClassLevel, newLevel,
+      currentSubclass, character.classFeatureChoices,
+    ),
+    [classFeatures, classRecord.slug, nextSubclass, currentClassLevel, newLevel, currentSubclass, character.classFeatureChoices],
   )
 
   const newSpellInfo = getSpellcastingInfo(classRecord, newLevel)
@@ -160,6 +167,8 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
     setFeatSkillChoices([])
     setFeatExpertiseChoice(null)
     setSpellBrowseAll(false)
+    setChosenSubclass(null)
+    setSubclassPickerOpen(false)
     setFeaturePicks({})
     setFeaturePickerKey(null)
     loadSpellsData().then(setAllSpells).catch(() => {})
@@ -284,7 +293,7 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
       changes.spellSlotsUsed = {}
     }
 
-    onApply(changes)
+    onApply(changes, nextSubclass)
   }
 
   const chosenFeatData = chosenFeat ? allFeats[chosenFeat] : null
@@ -316,15 +325,16 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
   const featuresStillNeeded = featureGroups.some(
     ({ group, delta }) => (featurePicks[group.key]?.length ?? 0) < delta,
   )
-  const canApply = spellsStillNeeded <= 0 && cantripsStillNeeded <= 0 && !asiStillNeeded && !featuresStillNeeded
 
   // Soft-lock: leveling up no longer requires every choice to be made. List what's
   // still unchosen so the player can finish it or proceed anyway (homebrew).
   const pendingChoices: string[] = []
+  if (subclassEntries.length && !selectedSubclass) pendingChoices.push('a subclass')
   if (cantripsStillNeeded > 0) pendingChoices.push(`${cantripsStillNeeded} more cantrip${cantripsStillNeeded > 1 ? 's' : ''}`)
   if (spellsStillNeeded > 0) pendingChoices.push(`${spellsStillNeeded} more spell${spellsStillNeeded > 1 ? 's' : ''}`)
   if (asiStillNeeded) pendingChoices.push(asiMode === 'feat' ? 'a feat choice' : 'an ability score improvement')
   if (featuresStillNeeded) pendingChoices.push('a class-feature selection')
+  const canApply = pendingChoices.length === 0
 
   return (
     <>
@@ -337,6 +347,14 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
           </DialogHeader>
 
           <div className="space-y-5 text-sm">
+
+            {subclassEntries.length > 0 && (
+              <Section title={`${classRecord.name} Subclass`} accent>
+                <Button variant="outline" size="sm" onClick={() => setSubclassPickerOpen(true)}>
+                  {selectedSubclass ? `Change ${selectedSubclass.detail.name}` : 'Choose Subclass'}
+                </Button>
+              </Section>
+            )}
 
             {/* New features */}
             {newFeatures.length > 0 && (
@@ -743,6 +761,18 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
         </DialogContent>
       </Dialog>
 
+      <SelectionList
+        entries={subclassEntries}
+        value={selectedSubclass?.slug ?? ''}
+        title={`Choose ${classRecord.name} Subclass`}
+        open={subclassPickerOpen}
+        onClose={() => setSubclassPickerOpen(false)}
+        onSelect={slug => {
+          setChosenSubclass(slug)
+          setSubclassPickerOpen(false)
+        }}
+      />
+
       {/* Spell picker */}
       <SelectionList
         entries={spellEntries}
@@ -813,7 +843,9 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
           ...(featurePicks[info.group.key] ?? []),
         ])
         const selectedOptionSlugs = allSelectedOptionSlugs(character.classFeatureChoices)
-        for (const arr of Object.values(featurePicks)) for (const s of arr) selectedOptionSlugs.add(s)
+        for (const { group } of featureGroups) {
+          for (const slug of featurePicks[group.key] ?? []) selectedOptionSlugs.add(slug)
+        }
         const prereqCtx = {
           classLevel: newLevel,
           selectedOptionSlugs,

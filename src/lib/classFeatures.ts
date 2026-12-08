@@ -168,13 +168,18 @@ export function levelUpFeatureChoices(
   subclassSlug: string | null,
   oldClassLevel: number,
   newClassLevel: number,
+  oldSubclassSlug: string | null = subclassSlug,
+  existingChoices: Character['classFeatureChoices'] = {},
 ): LevelUpFeatureGroup[] {
   if (!classFeatures) return []
   const out: LevelUpFeatureGroup[] = []
   for (const group of Object.values(classFeatures)) {
     if (group.source.classSlug !== classSlug) continue
     if (group.source.subclassSlug && group.source.subclassSlug !== subclassSlug) continue
-    const delta = knownCount(group, newClassLevel) - knownCount(group, oldClassLevel)
+    // Newly acquired subclasses start with any choices already saved for them.
+    const hadGroup = !group.source.subclassSlug || group.source.subclassSlug === oldSubclassSlug
+    const oldCount = hadGroup ? knownCount(group, oldClassLevel) : (existingChoices[group.key]?.length ?? 0)
+    const delta = knownCount(group, newClassLevel) - oldCount
     if (delta > 0) out.push({ group, delta })
   }
   return out
