@@ -1823,8 +1823,8 @@ function HiddenIdentity({ decoy }: { decoy?: string }) {
 
 function IdentityRow({ label, indented, children }: { label: string; indented?: boolean; children: React.ReactNode }) {
   return (
-    <div className={`flex items-center gap-3 pe-4 py-2.5 ${indented ? 'ps-8' : 'ps-4'}`}>
-      <span className="text-xs text-muted-foreground w-24 flex-none">{label}</span>
+    <div className="flex items-center gap-3 px-4 py-2.5">
+      <span className={`text-xs text-muted-foreground w-24 flex-none ${indented ? 'ps-4' : ''}`}>{label}</span>
       <div className="min-w-0 flex-1">{children}</div>
     </div>
   )
