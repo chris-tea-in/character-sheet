@@ -6,7 +6,7 @@ import { getSpellcastingInfo, isSpellbookCaster } from '@/lib/spellcasting'
 
 // Re-exported so existing importers keep working after the move to racialBonuses.ts
 export { ABILITY_FULL_TO_SHORT, getRacialBonuses, toSubraceSlug }
-import type { AbilityName, Abilities, Character, NewCharacter, SkillName, SkillProficiency, EquipmentItem } from '@/types/character'
+import type { AbilityName, Abilities, Character, ClassEntry, LevelGains, NewCharacter, SkillName, SkillProficiency, EquipmentItem, SpellSource } from '@/types/character'
 import type { DetailItem } from '@/types/detail-item'
 import type { Race, Subrace, ClassData, SubclassData, Background, EquipmentGrant, FeatData, SpellData, ArmorItem } from '@/types/data'
 import type { SetupData } from '@/lib/data'
@@ -530,6 +530,9 @@ export interface SetupDraft {
   toolProficiencies: string[]
   cantripSlugs: string[]
   spellSlugs: string[]
+  // Per-spell class provenance survives the edit wizard round-trip. New
+  // characters default every initial spell to the primary class source.
+  spellSources: Record<string, SpellSource>
   // Prepared casters only: which of the selected spellSlugs are currently prepared.
   // Selection (spellSlugs) is uncapped; the prepared COUNT is soft-capped at the
   // prep limit (homebrew-overridable). Empty/ignored for known & pact casters.
@@ -580,6 +583,7 @@ export const INITIAL_DRAFT: SetupDraft = {
   toolProficiencies: [],
   cantripSlugs: [],
   spellSlugs: [],
+  spellSources: {},
   preparedSlugs: [],
   classFeatureChoices: {},
   levelAsiChoices: [],
@@ -685,14 +689,20 @@ export function draftToNewCharacter(
   // feats/featChoices are preserved from the existing record by the edit merge.
   // Slots span all classes (primary + extras) so secondary-class ASIs apply (BUG-19).
   const asiSlots = cls && !draft.editMode ? getAllAsiSlots(draft, data) : []
+  const asiGains = new Map<string, LevelGains>()
   for (let i = 0; i < asiSlots.length; i++) {
     const choice = draft.levelAsiChoices[i]
+    const gain: LevelGains = {}
+    asiGains.set(`${asiSlots[i].classSlug}:${asiSlots[i].classLevel}`, gain)
     if (choice?.mode === 'asi') {
+      gain.abilities = {}
       for (const ab of choice.asiAbilities) {
+        if (abilities[ab] < 20) gain.abilities[ab] = (gain.abilities[ab] ?? 0) + 1
         abilities[ab] = Math.min(20, (abilities[ab] ?? 10) + 1)
       }
-    } else if (choice?.mode === 'feat' && choice.featSlug && allFeats) {
-      const feat = allFeats[choice.featSlug]
+    } else if (choice?.mode === 'feat' && choice.featSlug) {
+      gain.feats = [choice.featSlug]
+      const feat = allFeats?.[choice.featSlug]
       if (feat) {
         const hasStatEffect = (feat.effects ?? []).length > 0
         if (choice.featAsiAbility) {
@@ -727,7 +737,7 @@ export function draftToNewCharacter(
   )
 
   // Build classes array: primary + extras
-  const classes = [
+  const classes: ClassEntry[] = [
     { classSlug: draft.classSlug, subclassSlug: draft.subclassSlug || null, level: draft.level },
     ...draft.extraClasses.map(ec => ({
       classSlug: ec.classSlug,
@@ -744,6 +754,36 @@ export function draftToNewCharacter(
   // grant. Chosen skills are validated against the parsed option set so a stale
   // pick (e.g. background changed after picking) can't leak through.
   const parsedBgSkills = parseBackgroundSkills(bg?.skill_proficiencies ?? [])
+  if (!draft.editMode) {
+    for (const [index, entry] of classes.entries()) {
+      entry.levelGains = {}
+      const die = index === 0 ? dieSides : extraClassesForHp[index - 1].dieSides
+      for (let level = 1; level <= entry.level; level++) {
+        const gain: LevelGains = { ...asiGains.get(`${entry.classSlug}:${level}`) }
+        if (totalLevel === 1) gain.hp = maxHp
+        else if (draft.hpMethod === 'average' || draft.hpMethod === 'max') {
+          gain.hp = Math.max(0, conMod + (draft.hpMethod === 'max' || (index === 0 && level === 1)
+            ? die : Math.floor(die / 2) + 1))
+        } else gain.needsReview = true
+        if (index === 0 && level === 1) {
+          gain.tools = (cls?.tool_proficiencies ?? []).filter(tool =>
+            !bg?.tool_proficiencies?.includes(tool) && !draft.toolProficiencies.includes(tool))
+          gain.skills = draft.skillProficiencies.filter(skill =>
+            !parsedBgSkills.fixed.includes(skill) && !draft.backgroundSkillChoices.includes(skill))
+        }
+        if (index === 0 && (draft.cantripSlugs.length || draft.spellSlugs.length)) {
+          if (entry.level === 1) gain.spells = [...draft.cantripSlugs, ...draft.spellSlugs]
+          else gain.needsReview = true
+        }
+        for (const [key, picks] of Object.entries(draft.classFeatureChoices)) {
+          if (!picks.length || data.classFeatures?.[key]?.source.classSlug !== entry.classSlug) continue
+          if (entry.level === 1) (gain.features ??= {})[key] = picks
+          else gain.needsReview = true
+        }
+        entry.levelGains[level] = gain
+      }
+    }
+  }
   for (const skill of parsedBgSkills.fixed) {
     skillProficiencies[skill] = 'proficient'
   }
@@ -764,8 +804,20 @@ export function draftToNewCharacter(
   // Prepared flag per caster type: Wizard (spellbook) prepares the chosen subset;
   // other prepared casters (cleric/druid/paladin/artificer) prepare their whole
   // list, so every selected spell is prepared; known/pact casters don't prepare.
-  const casterKind = cls ? getSpellcastingInfo(cls, draft.level).casterKind : 'none'
+  const subclassData = draft.subclassSlug
+    ? data.subclasses[`${draft.classSlug}:${draft.subclassSlug}`]
+    : undefined
+  const casterKind = cls ? getSpellcastingInfo(cls, draft.level, subclassData).casterKind : 'none'
   const spellbook = casterKind === 'prepared' && isSpellbookCaster(draft.classSlug)
+  const selectedSpellSources = draft.spellSources ?? {}
+  // A normal creation pick belongs to the owning class.  Soft-locking still
+  // allows a martial character to keep a manual/homebrew spell, though; do not
+  // invent a non-casting class as that spell's provenance in that case.
+  const defaultSpellSource: SpellSource | undefined = draft.editMode || casterKind === 'none'
+    ? undefined
+    : { classSlug: draft.classSlug, subclassSlug: draft.subclassSlug || null }
+  const sourceForSpell = (slug: string): SpellSource | undefined =>
+    selectedSpellSources[slug] ?? defaultSpellSource
   const isSpellPrepared = (slug: string): boolean =>
     casterKind === 'prepared' ? (spellbook ? draft.preparedSlugs.includes(slug) : true) : false
 
@@ -803,8 +855,16 @@ export function draftToNewCharacter(
     skillProficiencies,
     savingThrowProficiencies,
     spells: [
-      ...draft.cantripSlugs.map(slug => ({ slug, prepared: false })),
-      ...draft.spellSlugs.map(slug => ({ slug, prepared: isSpellPrepared(slug) })),
+      ...draft.cantripSlugs.map(slug => ({
+        slug,
+        prepared: false,
+        ...(sourceForSpell(slug) ? { source: sourceForSpell(slug) } : {}),
+      })),
+      ...draft.spellSlugs.map(slug => ({
+        slug,
+        prepared: isSpellPrepared(slug),
+        ...(sourceForSpell(slug) ? { source: sourceForSpell(slug) } : {}),
+      })),
     ],
     spellSlotsUsed: {},
     personalityTraits: draft.personalityTraits,
@@ -867,6 +927,7 @@ export function characterToDraft(
   const cantripSlugs: string[] = []
   const spellSlugs: string[] = []
   const preparedSlugs: string[] = []
+  const spellSources: Record<string, SpellSource> = {}
   for (const s of character.spells) {
     const key = s.slug.replace(/^spell:/, '')
     const isCantrip = !!spellData && (spellData[key]?.level ?? 1) === 0
@@ -876,6 +937,7 @@ export function characterToDraft(
       spellSlugs.push(key)
       if (s.prepared) preparedSlugs.push(key)
     }
+    if (s.source) spellSources[key] = { ...s.source, subclassSlug: s.source.subclassSlug ?? null }
   }
 
   return {
@@ -911,6 +973,7 @@ export function characterToDraft(
     cantripSlugs,
     spellSlugs,
     preparedSlugs,
+    spellSources,
     classFeatureChoices: { ...(character.classFeatureChoices ?? {}) },
     levelAsiChoices: [],
     setupFeatChoices: {},

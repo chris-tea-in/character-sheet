@@ -19,7 +19,7 @@ import { useWeaponActions, characterWeapons, buildCatalogMaps, isItemActive, loo
 import { earnedAbilities, owningClassLevel, resolveResourceMax } from '@/lib/classFeatures'
 import { normalizeCastingTime } from '@/lib/actionEconomy'
 import type { ActionEconomy } from '@/lib/actionEconomy'
-import { getSpellSlotPools, getSpellcastingInfo, normalizeSpellSlotUsage } from '@/lib/spellcasting'
+import { getSpellSlotPools, getSpellcastingInfo, normalizeSpellSlotUsage, spellSourceKey } from '@/lib/spellcasting'
 import type { SpellcastingProfile } from '@/lib/spellcasting'
 import { ORDINALS, componentStr } from '@/lib/spells'
 import { lookupFeatureDescription } from '@/lib/data'
@@ -35,12 +35,36 @@ import type { QueuedEntry, QueueSlotKey } from '@/store/combatLog'
 import { cn } from '@/lib/utils'
 import { SpellSlotTracker } from '@/components/shared/SpellSlotTracker'
 import { buildResourceRecoveryPatch } from '@/lib/resourceRecovery'
+import { hasSpellGrantCollision, spellInstanceKey } from '@/lib/spellInstances'
 import type { RecoveryScope } from '@/lib/resourceRecovery'
-import type { Character, CharacterSpell, NewCharacter } from '@/types/character'
-import type { ClassAbility, ClassData, ClassFeatureData, EquipmentData, SpellData } from '@/types/data'
-import type { DerivedStats } from '@/lib/characterStats'
+import type { Character, CharacterSpell, ClassEntry, NewCharacter, SpellSource } from '@/types/character'
+import type { ClassAbility, ClassData, ClassFeatureData, EquipmentData, SpellData, SubclassData } from '@/types/data'
+import type { DerivedStats, SpellCastingStats } from '@/lib/characterStats'
 
 const normalizeSlug = (slug: string) => slug.replace(/^spell:/, '')
+
+function sourceStateForSpell(
+  cs: CharacterSpell,
+  spell: SpellData | undefined,
+  derived: DerivedStats,
+): { choices: SpellCastingStats[]; selected?: SpellCastingStats; stats?: SpellCastingStats; needsSource: boolean } {
+  const all = Object.values(derived.spellcastingBySource)
+  const matching = spell?.classes?.length
+    ? all.filter(stats => spell.classes.includes(stats.spellListClass ?? stats.source.classSlug))
+    : []
+  const choices = matching.length > 0 ? matching : all
+  const selected = cs.source
+    ? choices.find(stats => stats.source.classSlug === cs.source!.classSlug
+      && (cs.source!.subclassSlug === undefined
+        || (stats.source.subclassSlug ?? null) === (cs.source!.subclassSlug ?? null)))
+    : undefined
+  return {
+    choices,
+    selected,
+    stats: selected ?? (choices.length === 1 ? choices[0] : undefined),
+    needsSource: choices.length > 1 && !selected,
+  }
+}
 
 const RECOVERY_CONTROLS: { scope: RecoveryScope; label: string }[] = [
   { scope: 'spell-slots', label: 'Restore all spell slots' },
@@ -148,14 +172,20 @@ interface Props {
   catalog: EquipmentData | null
   classRecord: ClassData | null
   classLevel: number
+  /** Subclass-owned casting rules, when the primary class is a casting subclass. */
+  subclass?: SubclassData
   classAbilities: ClassAbility[]
   classFeatures?: ClassFeatureData | null
   featureDescriptions: FeatureDescriptions
   overrideSlotProfile?: SpellcastingProfile
+  /** All class/catalog contexts are required for per-row spell source resolution. */
+  classEntries?: ClassEntry[]
+  classData?: Record<string, ClassData>
+  subclassData?: Record<string, SubclassData>
   onSave: (changes: Partial<NewCharacter>) => void
 }
 
-export function CombatTab({ character, derived, catalog, classRecord, classLevel, classAbilities, classFeatures, featureDescriptions, overrideSlotProfile, onSave }: Props) {
+export function CombatTab({ character, derived, catalog, classRecord, classLevel, subclass, classAbilities, classFeatures, featureDescriptions, overrideSlotProfile, classEntries, classData, subclassData, onSave }: Props) {
   const { dispatch, dispatchDamage } = useRollDispatch(derived)
   const { assemble } = useWeaponActions(character, derived)
   const queue = useCombatLogStore(s => s.queue)
@@ -219,13 +249,27 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
   const catalogMaps = useMemo(() => buildCatalogMaps(mergeCustomEquipment(catalog, character)), [catalog, character])
   const activeItems = character.equipment.filter(e => !e.containerId && isItemActive(catalogMaps, e))
 
-  const { profile: rawProfile, casterKind: rawCasterKind } = getSpellcastingInfo(classRecord ?? undefined, classLevel)
+  const { profile: rawProfile, casterKind: rawCasterKind } = getSpellcastingInfo(classRecord ?? undefined, classLevel, subclass)
   const profile = overrideSlotProfile ?? rawProfile
+  const sourceContexts = useMemo(() => {
+    const entries = classEntries?.length
+      ? classEntries
+      : classRecord
+        ? [{ classSlug: classRecord.slug, subclassSlug: subclass?.subclassSlug ?? null, level: classLevel }]
+        : []
+    return entries.map(entry => {
+      const cls = classData?.[entry.classSlug]
+        ?? (classRecord?.slug === entry.classSlug ? classRecord : undefined)
+      const sub = subclassData?.[`${entry.classSlug}:${entry.subclassSlug}`]
+        ?? (entry.classSlug === classRecord?.slug ? subclass : undefined)
+      const info = getSpellcastingInfo(cls, entry.level, sub)
+      return { source: { classSlug: entry.classSlug, subclassSlug: entry.subclassSlug }, info }
+    }).filter(context => context.info.casterKind !== 'none')
+  }, [classEntries, classData, subclassData, classRecord, classLevel, subclass])
   const recoveryControls = RECOVERY_CONTROLS.map(control => ({
     ...control,
     patch: buildResourceRecoveryPatch(character, control.scope),
   }))
-  const isPreparedCaster = rawCasterKind === 'prepared'
   const options = slotOptions(profile, character.spellSlotsUsed)
   // Per-spell chosen spend slot (defaults to the lowest eligible with a slot left).
   const [chosenSlot, setChosenSlot] = useState<Record<string, number>>({})
@@ -238,13 +282,21 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
   // Castable spells: cantrips always; prepared casters leveled = prepared only.
   const spells = useMemo(() => {
     return character.spells
-      .map(cs => ({ cs, sp: spellMap[normalizeSlug(cs.slug)] }))
+      .map((cs, index) => ({ cs, index, sp: spellMap[normalizeSlug(cs.slug)] }))
       .filter(({ cs, sp }) => {
         const level = sp?.level ?? 0
         if (level === 0) return true
-        return isPreparedCaster ? !!cs.prepared : true
+        const sourceState = sourceStateForSpell(cs, sp, derived)
+        // Keep unresolved legacy/manual rows visible so Combat can offer the
+        // same source picker as the Spells tab; queue/roll remains disabled
+        // until the player assigns a source.
+        if (sourceState.needsSource) return true
+        const sourceKey = sourceState.selected?.key ?? (sourceState.choices.length === 1 ? sourceState.choices[0].key : undefined)
+        const context = sourceContexts.find(candidate => spellSourceKey(candidate.source) === sourceKey)
+        const kind = context?.info.casterKind ?? rawCasterKind
+        return kind !== 'prepared' || !!cs.prepared
       })
-  }, [character.spells, spellMap, isPreparedCaster])
+  }, [character.spells, spellMap, derived, sourceContexts, rawCasterKind])
 
   const abilities = useMemo(() => earnedAbilities(character, classAbilities), [character, classAbilities])
   const abilityByKey = useMemo(() => new Map(abilities.map(a => [a.key, a])), [abilities])
@@ -261,12 +313,16 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
     const slug = normalizeSlug(cs.slug)
     const label = sp?.name ?? slug
     const level = sp?.level ?? 0
+    const sourceState = sourceStateForSpell(cs, sp, derived)
+    const sourceStats = sourceState.stats
+    const attackModifier = sourceStats?.spellAttackBonus ?? derived.spellAttackBonus
+    const attackBreakdown = sourceStats?.breakdowns.spellAttack ?? derived.breakdowns.spellAttack
     const catalogDmg = sp ? parseSpellDamage(sp) : null
     const heal = sp ? parseSpellHeal(sp) : null
     const hasDamage = !!(cs.damageDice || catalogDmg?.dice)
     const dmgDice = cs.damageDice ?? catalogDmg?.dice ?? ''
     const hit = hasDamage
-      ? () => dispatch({ type: 'attack', label, modifier: derived.spellAttackBonus, bonuses: derived.breakdowns.spellAttack.map(s => ({ label: s.label, amount: s.amount })) })
+      ? (sourceState.needsSource ? undefined : () => dispatch({ type: 'attack', label, modifier: attackModifier, bonuses: attackBreakdown.map(s => ({ label: s.label, amount: s.amount })) }))
       : undefined
     const damage = hasDamage
       ? () => dispatchDamage({
@@ -280,15 +336,26 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
         })
       : undefined
     const healFn = !hasDamage && heal
-      ? () => dispatchDamage({
+      ? (sourceState.needsSource ? undefined : () => dispatchDamage({
           label,
           baseDice: heal.dice,
-          damageBonus: heal.addsMod ? castingMod : 0,
+          damageBonus: heal.addsMod ? (sourceStats?.castingAbilityMod ?? castingMod) : 0,
           mode: 'heal',
           scaling: level === 0 ? undefined : { kind: 'leveled', baseLevel: level, perLevel: heal.perLevel ?? undefined, maxLevel: 9 },
-        })
+        }))
       : undefined
-    return { hit, damage, heal: healFn, hasDamage, hasHeal: !!healFn }
+    return { hit, damage, heal: healFn, hasDamage, hasHeal: !!healFn, sourceState }
+  }
+
+  function updateSpellSource(key: string, source: SpellSource | undefined) {
+    if (hasSpellGrantCollision(character.spells, key, source)) return
+    onSave({
+      spells: character.spells.map((s, index) =>
+        spellInstanceKey(s, index) === key
+          ? { ...s, ...(source ? { source } : { source: undefined }) }
+          : s,
+      ),
+    })
   }
 
   function queuedIn(id: string): QueueSlotKey | null {
@@ -338,7 +405,7 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
         const cw = weapons.find(w => `weapon:${w.item.id}` === e.id)
         if (cw) rollFns.push(assemble(cw.item, cw.weapon, cw.active).rollHit)
       } else if (e.kind === 'spell') {
-        const pair = spells.find(({ cs }) => `spell:${normalizeSlug(cs.slug)}` === e.id)
+        const pair = spells.find(({ cs, index }) => `spell:${spellInstanceKey(cs, index)}` === e.id)
         if (pair) {
           const r = spellRollFns(pair.cs, pair.sp)
           if (r.hit) rollFns.push(r.hit)
@@ -385,19 +452,25 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
     return spells
       .filter(({ cs, sp }) => normalizeCastingTime(sp?.casting_time) === economy
         && (!effect || spellEffectOf(cs, sp) === effect))
-      .map(({ cs, sp }) => {
+      .map(({ cs, index, sp }) => {
         const slug = normalizeSlug(cs.slug)
+        const instanceKey = spellInstanceKey(cs, index)
         const label = sp?.name ?? slug
         const level = sp?.level ?? 0
         const rolls = spellRollFns(cs, sp)
+        const sourceState = rolls.sourceState
         const eligible = options.filter(o => o.castLevel >= level && o.remaining > 0)
-        const chosen = eligible.find(o => o.key === chosenSlot[slug]) ?? eligible[0]
-        const castable = level === 0 || !!chosen
-        const slotIn = queuedIn(`spell:${slug}`)
+        const chosen = eligible.find(o => o.key === chosenSlot[instanceKey]) ?? eligible[0]
+        const sourceKey = sourceState.selected?.key ?? (sourceState.choices.length === 1 ? sourceState.choices[0].key : undefined)
+        const sourceContext = sourceContexts.find(candidate => spellSourceKey(candidate.source) === sourceKey)
+        const sourceCastable = level === 0 || (!sourceState.needsSource
+          && ((sourceContext?.info.casterKind ?? rawCasterKind) !== 'prepared' || !!cs.prepared))
+        const castable = sourceCastable && (level === 0 || !!chosen)
+        const slotIn = queuedIn(`spell:${instanceKey}`)
         const slotKey: QueueSlotKey = economy === 'bonus_action' ? 'bonusAction' : 'action'
-        const rowId = `spell:${slug}`
+        const rowId = `spell:${instanceKey}`
         return (
-          <div key={cs.slug} className="py-1.5 space-y-1.5">
+          <div key={instanceKey} className="py-1.5 space-y-1.5">
           <div className="flex items-center gap-2 flex-wrap">
             <Badge economy={economy} title={economy === 'bonus_action' ? 'Bonus action' : economy === 'reaction' ? 'Reaction' : 'Action'} />
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded flex-none" style={{ background: 'var(--color-surface-2)', color: 'var(--color-accent-gold)' }}>
@@ -414,7 +487,7 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
               eligible.length > 0 ? (
                 <select
                   value={chosen?.key}
-                  onChange={e => setChosenSlot(cur => ({ ...cur, [slug]: Number(e.target.value) }))}
+                  onChange={e => setChosenSlot(cur => ({ ...cur, [instanceKey]: Number(e.target.value) }))}
                   className="text-xs bg-[var(--color-surface-2)] border border-border rounded px-1 py-0.5 flex-none"
                   title="Slot to spend on commit"
                 >
@@ -426,14 +499,39 @@ export function CombatTab({ character, derived, catalog, classRecord, classLevel
                 <span className="text-[10px] uppercase flex-none" style={{ color: 'var(--color-accent-red)' }}>no slots</span>
               )
             )}
+            {sourceState.choices.length > 1 && (
+              <select
+                value={sourceState.selected?.key ?? ''}
+                onChange={e => updateSpellSource(instanceKey, sourceState.choices.find(choice => choice.key === e.target.value)?.source)}
+                className="max-w-32 text-[10px] bg-[var(--color-surface-2)] border border-border rounded px-1 py-0.5 flex-none"
+                title="Choose the class that granted this spell"
+              >
+                <option value="">Choose source</option>
+                {sourceState.choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+              </select>
+            )}
             {rolls.hasDamage && (
               <>
-                <RollButton label="Hit" rollMode={derived.attackRollState} onClick={() => rolls.hit?.()} />
+                <RollButton
+                  label="Hit"
+                  rollMode={derived.attackRollState}
+                  onClick={() => rolls.hit?.()}
+                  disabled={sourceState.needsSource}
+                  title={sourceState.needsSource ? 'Choose the class that granted this spell first' : undefined}
+                />
                 <RollButton label="Dmg" tone="gold" onClick={() => rolls.damage?.()} />
               </>
             )}
             {rolls.hasHeal && (
-              <RollButton label="Heal" tone="gold" onClick={() => rolls.heal?.()} />
+              <>
+                <RollButton
+                  label="Heal"
+                  tone="gold"
+                  onClick={() => rolls.heal?.()}
+                  disabled={sourceState.needsSource}
+                  title={sourceState.needsSource ? 'Choose the class that granted this spell first' : undefined}
+                />
+              </>
             )}
             {(economy === 'action' || economy === 'bonus_action') && (() => {
               // A second LEVELED spell in the same turn is RAW-discouraged: warn

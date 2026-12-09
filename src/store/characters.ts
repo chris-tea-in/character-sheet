@@ -15,7 +15,7 @@ interface CharacterState {
   storageError: string | null
   load: () => void
   create: (data: NewCharacter) => Promise<Character>
-  update: (id: string, changes: Partial<NewCharacter>) => Promise<void>
+  update: (id: string, changes: Partial<NewCharacter>) => Promise<boolean>
   remove: (id: string) => Promise<void>
   setActive: (id: string | null) => void
   clearStorageError: () => void
@@ -61,13 +61,15 @@ export const useCharacterStore = create<CharacterState>()((set) => ({
     let updated: Character
     try {
       updated = updateCharacter(getDb(), id, changes)
-    } catch {
-      set({ storageError: 'Change could not be saved — your edit was not applied. Export your data if this keeps happening.' })
-      return
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      set({ storageError: `Change could not be saved. Database reported “${detail}”.` })
+      return false
     }
     await tryFlush(set)
     set(s => ({ characters: s.characters.map(c => c.id === id ? updated : c) }))
     syncOnUpdate(updated, changes) // debounced field-scoped cloud push
+    return true
   },
 
   remove: async (id) => {

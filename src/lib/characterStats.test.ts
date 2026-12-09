@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeWeaponBonus, deriveCharacterStats, applyLedger } from './characterStats'
+import { computeWeaponBonus, deriveCharacterStats, applyLedger, getClassProficiencyGrant } from './characterStats'
 import { defaultCharacter } from '../types/character'
 import { useDiceStore } from '../store/dice'
 import type { Character, AbilityName } from '../types/character'
@@ -825,6 +825,214 @@ describe('deriveCharacterStats — always-on class-feature effects', () => {
     }), { classes: [barb], classFeatureEffects: cfe as never })
     expect(d.effectiveSpeed).toBe(40)
     expect(d.breakdowns.speed.reduce((t, s) => t + s.amount, 0)).toBe(40)
+  })
+})
+
+describe('deriveCharacterStats - spell source provenance', () => {
+  it('derives independent attack/DC profiles for each active caster', () => {
+    const caster = (slug: string, ability: string, level: number): ClassData => ({
+      name: slug, slug, hit_die: 'd8', weapon_proficiencies: [], armor_proficiencies: [],
+      spellcasting: { ability, description: '' },
+      levels: {
+        [String(level)]: {
+          proficiency_bonus: 2, features: [],
+          class_specific: { '1st': '4', 'Cantrips Known': '3' },
+        },
+      },
+    } as unknown as ClassData)
+    const wizard = caster('wizard', 'Intelligence', 3)
+    const cleric = caster('cleric', 'Wisdom', 2)
+    const d = deriveCharacterStats(charWith({
+      level: 5,
+      classes: [
+        { classSlug: 'wizard', subclassSlug: null, level: 3 },
+        { classSlug: 'cleric', subclassSlug: null, level: 2 },
+      ],
+      abilities: { str: 10, dex: 10, con: 10, int: 18, wis: 16, cha: 10 },
+    }), { classes: [wizard, cleric] })
+
+    expect(d.spellcastingBySource['wizard:']).toMatchObject({
+      castingAbility: 'int', spellAttackBonus: 7, spellSaveDC: 15,
+    })
+    expect(d.spellcastingBySource['cleric:']).toMatchObject({
+      castingAbility: 'wis', spellAttackBonus: 6, spellSaveDC: 14,
+    })
+
+    const reversed = deriveCharacterStats(charWith({
+      level: 5,
+      classes: [
+        { classSlug: 'cleric', subclassSlug: null, level: 2 },
+        { classSlug: 'wizard', subclassSlug: null, level: 3 },
+      ],
+      abilities: { str: 10, dex: 10, con: 10, int: 18, wis: 16, cha: 10 },
+    }), { classes: [cleric, wizard] })
+    // Reordering classes changes only the compatibility/default profile; each
+    // persisted source remains independently usable by its spell row.
+    expect(reversed.spellcastingBySource['wizard:']).toMatchObject({
+      castingAbility: 'int', spellAttackBonus: 7, spellSaveDC: 15,
+    })
+    expect(reversed.spellcastingBySource['cleric:']).toMatchObject({
+      castingAbility: 'wis', spellAttackBonus: 6, spellSaveDC: 14,
+    })
+  })
+
+  it('uses the higher INT/WIS modifier for Profane Soul Hemocraft rolls', () => {
+    const bloodHunter = {
+      name: 'Blood Hunter', slug: 'blood-hunter', hit_die: 'd10',
+      weapon_proficiencies: [], armor_proficiencies: [],
+      levels: { '11': { proficiency_bonus: 4, features: [], class_specific: {} } },
+    } as unknown as ClassData
+    const profaneSoul = {
+      name: 'Profane Soul', classSlug: 'blood-hunter', subclassSlug: 'profane-soul', key: 'blood-hunter:profane-soul',
+      choiceLevel: 3, description: '', features: {},
+      spellcasting: {
+        kind: 'pact', unlockLevel: 3, spellListClass: 'warlock', ability: 'Hemocraft',
+        slotsByLevel: { '3': { '1st': 2 } }, spellsKnownByLevel: { '3': 2 }, cantripsKnownByLevel: { '3': 2 },
+      },
+    } as never
+    const d = deriveCharacterStats(charWith({
+      level: 11,
+      classes: [{ classSlug: 'blood-hunter', subclassSlug: 'profane-soul', level: 11 }],
+      abilities: { str: 10, dex: 10, con: 10, int: 16, wis: 18, cha: 10 },
+    }), { classes: [bloodHunter], subclasses: { 'blood-hunter:profane-soul': profaneSoul } })
+    expect(d.spellcastingBySource['blood-hunter:profane-soul']).toMatchObject({
+      castingAbility: 'wis', spellAttackBonus: 8, spellSaveDC: 16,
+    })
+  })
+})
+
+describe('multiclass armor and weapon proficiencies', () => {
+  const secondaryPackages: Record<string, { armor: string[]; weapons: string[] }> = {
+    artificer: { armor: ['light armor', 'medium armor', 'shields'], weapons: [] },
+    barbarian: { armor: ['shields'], weapons: ['simple weapons', 'martial weapons'] },
+    bard: { armor: ['light armor'], weapons: [] },
+    'blood-hunter': { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+    cleric: { armor: ['light armor', 'medium armor', 'shields'], weapons: [] },
+    druid: { armor: ['light armor', 'medium armor', 'shields'], weapons: [] },
+    fighter: { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+    monk: { armor: [], weapons: ['simple weapons', 'shortswords'] },
+    paladin: { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+    ranger: { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+    rogue: { armor: ['light armor'], weapons: [] },
+    sorcerer: { armor: [], weapons: [] },
+    warlock: { armor: ['light armor'], weapons: ['simple weapons'] },
+    wizard: { armor: [], weapons: [] },
+  }
+
+  it('uses the edition-rule secondary package for every catalog class', () => {
+    for (const [slug, expected] of Object.entries(secondaryPackages)) {
+      const rec = classWith(slug, {})
+      // Populate a deliberately broad full package so a regression to raw
+      // catalog-union behavior cannot pass this test.
+      rec.armor_proficiencies = ['All armor', 'shields']
+      rec.weapon_proficiencies = ['Simple weapons', 'Martial weapons', 'Longswords']
+      expect(getClassProficiencyGrant(rec, false)).toEqual(expected)
+    }
+  })
+
+  it('keeps the full catalog package only for the starting class', () => {
+    const rec = classWith('fighter', {})
+    rec.armor_proficiencies = ['All armor', 'shields']
+    rec.weapon_proficiencies = ['Simple weapons', 'Martial weapons']
+    expect(getClassProficiencyGrant(rec, true)).toEqual({
+      armor: ['all armor', 'shields'],
+      weapons: ['simple weapons', 'martial weapons'],
+    })
+  })
+
+  it('handles Wizard/Fighter in either class order without granting heavy armor to a secondary fighter', () => {
+    const wizard = classWith('wizard', {})
+    wizard.armor_proficiencies = []
+    wizard.weapon_proficiencies = ['Daggers', 'Darts', 'Slings', 'Quarterstaffs', 'Light crossbows']
+    const fighter = classWith('fighter', {})
+    fighter.armor_proficiencies = ['All armor', 'shields']
+    fighter.weapon_proficiencies = ['Simple weapons', 'Martial weapons']
+
+    const wizardPrimary = deriveCharacterStats(charWith({
+      level: 2,
+      classes: [
+        { classSlug: 'wizard', subclassSlug: null, level: 1 },
+        { classSlug: 'fighter', subclassSlug: null, level: 1 },
+      ],
+    }), { classes: [wizard, fighter] })
+    expect(wizardPrimary.armorProficiencies).toEqual(expect.arrayContaining(['light armor', 'medium armor', 'shields']))
+    expect(wizardPrimary.armorProficiencies).not.toContain('all armor')
+    expect(wizardPrimary.weaponProficiencies).toEqual(expect.arrayContaining(['simple weapons', 'martial weapons']))
+
+    const fighterPrimary = deriveCharacterStats(charWith({
+      level: 2,
+      classes: [
+        { classSlug: 'fighter', subclassSlug: null, level: 1 },
+        { classSlug: 'wizard', subclassSlug: null, level: 1 },
+      ],
+    }), { classes: [fighter, wizard] })
+    expect(fighterPrimary.armorProficiencies).toEqual(expect.arrayContaining(['all armor', 'shields']))
+    expect(fighterPrimary.weaponProficiencies).toEqual(expect.arrayContaining(['simple weapons', 'martial weapons']))
+  })
+
+  it('retains subclass armor and weapon grants for Cleric domains and Hexblade', () => {
+    const cleric = classWith('cleric', {})
+    cleric.armor_proficiencies = ['Light armor', 'medium armor', 'shields']
+    cleric.weapon_proficiencies = ['All simple weapons']
+    const warlock = classWith('warlock', {})
+    warlock.armor_proficiencies = ['Light armor']
+    warlock.weapon_proficiencies = ['Simple weapons']
+    const classFeatureEffects = {
+      'cleric:forge': {
+        'Bonus Proficiencies': [{ type: 'armor_proficiency', armor: ['heavy'] }],
+      },
+      'warlock:hexblade': {
+        'Hex Warrior': [{ type: 'armor_proficiency', armor: ['medium', 'shields'] }, { type: 'weapon_proficiency', weapons: ['martial weapons'] }],
+      },
+    }
+    const domain = deriveCharacterStats(charWith({
+      level: 1,
+      classes: [{ classSlug: 'cleric', subclassSlug: 'forge', level: 1 }],
+    }), { classes: [cleric], classFeatureEffects: classFeatureEffects as never })
+    expect(domain.armorProficiencies).toEqual(expect.arrayContaining(['heavy']))
+
+    const hexblade = deriveCharacterStats(charWith({
+      level: 1,
+      classes: [{ classSlug: 'warlock', subclassSlug: 'hexblade', level: 1 }],
+    }), { classes: [warlock], classFeatureEffects: classFeatureEffects as never })
+    expect(hexblade.armorProficiencies).toEqual(expect.arrayContaining(['medium', 'shields']))
+    expect(hexblade.weaponProficiencies).toContain('martial weapons')
+  })
+
+  it('removes secondary grants when the class is removed', () => {
+    const wizard = classWith('wizard', {})
+    wizard.armor_proficiencies = []
+    wizard.weapon_proficiencies = ['Daggers']
+    const fighter = classWith('fighter', {})
+    fighter.armor_proficiencies = ['All armor', 'shields']
+    fighter.weapon_proficiencies = ['Simple weapons', 'Martial weapons']
+    const before = deriveCharacterStats(charWith({
+      level: 2,
+      classes: [
+        { classSlug: 'wizard', subclassSlug: null, level: 1 },
+        { classSlug: 'fighter', subclassSlug: null, level: 1 },
+      ],
+    }), { classes: [wizard, fighter] })
+    const after = deriveCharacterStats(charWith({
+      level: 1,
+      classes: [{ classSlug: 'wizard', subclassSlug: null, level: 1 }],
+    }), { classes: [wizard] })
+    expect(before.weaponProficiencies).toContain('martial weapons')
+    expect(after.weaponProficiencies).not.toContain('martial weapons')
+    expect(after.armorProficiencies).toEqual([])
+  })
+
+  it('matches category and singular/plural catalog spellings when adding a weapon PB', () => {
+    const cleric = classWith('cleric', {})
+    cleric.weapon_proficiencies = ['All simple weapons']
+    const simple = { ...greatsword, name: 'Dagger', weapon_type: 'Simple Melee' } as WeaponItem
+    const clericAttack = computeWeaponBonus(simple, charWith({ level: 5 }), getClassProficiencyGrant(cleric, true).weapons, charWith().abilities)
+    expect(clericAttack.toHitModifier).toBe(3) // STR +0, PB +3
+
+    const wizard = classWith('wizard', {})
+    wizard.weapon_proficiencies = ['Daggers', 'Light crossbows']
+    const daggerAttack = computeWeaponBonus(simple, charWith({ level: 5 }), getClassProficiencyGrant(wizard, true).weapons, charWith().abilities)
+    expect(daggerAttack.toHitModifier).toBe(3)
   })
 })
 

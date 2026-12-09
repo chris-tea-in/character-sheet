@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   owningClassLevel, knownCount, resourceCount, applicableGroups, levelUpFeatureChoices,
   meetsFeatureOptionPrereqs, allSelectedOptionSlugs, resolveResourceMax, earnedAbilities,
+  reconcileFeatureResourceUsage,
 } from './classFeatures'
 import { computeFeatureWeaponBonus, type FeatureWeaponEffect } from './characterStats'
 import { defaultCharacter } from '../types/character'
@@ -121,6 +122,22 @@ describe('levelUpFeatureChoices — only new picks gained this level', () => {
     const r = levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 6, 7)
     const man = r.find(x => x.group.key === 'fighter:battle-master:maneuvers')
     expect(man?.delta).toBe(2)
+  })
+
+  it('prompts for maneuvers when the Fighter chooses Battle Master at level 3', () => {
+    expect(levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 2, 3, null))
+      .toEqual([{ group: maneuvers, delta: 3 }])
+  })
+
+  it('prompts for all earned maneuvers when the Fighter chooses Battle Master late', () => {
+    expect(levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 7, 8, null))
+      .toEqual([{ group: maneuvers, delta: 5 }])
+  })
+
+  it('counts retained maneuvers toward the limits of a newly selected subclass', () => {
+    expect(levelUpFeatureChoices(fullCatalog, 'fighter', 'battle-master', 2, 3, null, {
+      [maneuvers.key]: ['m0', 'm1'],
+    })).toEqual([{ group: maneuvers, delta: 1 }])
   })
 
   it('fighter without battle-master subclass gets no maneuver prompt at 7', () => {
@@ -274,6 +291,110 @@ describe('earnedAbilities — owning-class gating and sizing (INV-2)', () => {
   it('legacy single-class record (empty classes[]) still gates by class/level', () => {
     const ch: Character = { ...makeCharacter([]), class: 'druid', level: 2 }
     expect(earnedAbilities(ch, abilityCatalog).map(a => a.key)).toEqual([wildShape.key])
+  })
+})
+
+describe('reconcileFeatureResourceUsage - level transitions', () => {
+  const ki: ClassAbility = {
+    key: 'ability:monk:ki', source: { classSlug: 'monk' }, level: 2,
+    name: 'Ki', action: 'other',
+    resource: { label: 'Ki Points', kind: 'pool', perLevel: 1, rest: 'short' },
+  }
+  const wildShape: ClassAbility = {
+    key: 'ability:druid:wild-shape', source: { classSlug: 'druid' }, level: 2,
+    name: 'Wild Shape', action: 'action',
+    resource: { label: 'Uses', kind: 'uses', by: [{ level: 2, n: 2 }], rest: 'short' },
+  }
+  const sorceryPoints: ClassAbility = {
+    key: 'ability:sorcerer:sorcery-points', source: { classSlug: 'sorcerer' }, level: 2,
+    name: 'Sorcery Points', action: 'other',
+    resource: { label: 'Sorcery Points', kind: 'pool', perLevel: 1, rest: 'long' },
+  }
+  const resources = [ki, wildShape, sorceryPoints, actionSurge, subclassAbility]
+
+  it('clears Monk, Druid, and Sorcerer resources lost below their unlock while preserving another class', () => {
+    const before = {
+      ...makeCharacter([
+        { classSlug: 'monk', subclassSlug: null, level: 2 },
+        { classSlug: 'druid', subclassSlug: null, level: 2 },
+        { classSlug: 'sorcerer', subclassSlug: null, level: 2 },
+        { classSlug: 'fighter', subclassSlug: null, level: 2 },
+      ]),
+      featureResourcesUsed: {
+        [ki.key]: 2,
+        [wildShape.key]: 1,
+        [sorceryPoints.key]: 2,
+        [actionSurge.key]: 1,
+        'homebrew:resource': 3,
+      },
+    }
+    const after = {
+      ...before,
+      classes: [
+        { classSlug: 'monk', subclassSlug: null, level: 1 },
+        { classSlug: 'druid', subclassSlug: null, level: 1 },
+        { classSlug: 'sorcerer', subclassSlug: null, level: 1 },
+        { classSlug: 'fighter', subclassSlug: null, level: 2 },
+      ],
+    }
+
+    expect(reconcileFeatureResourceUsage(before, after, catalog, resources)).toEqual({
+      [actionSurge.key]: 1,
+      'homebrew:resource': 3,
+    })
+  })
+
+  it('preserves an over-cap spent counter when a still-earned resource shrinks', () => {
+    const before = {
+      ...makeCharacter([{ classSlug: 'sorcerer', subclassSlug: null, level: 5 }]),
+      featureResourcesUsed: { [sorceryPoints.key]: 5 },
+    }
+    const after = {
+      ...before,
+      classes: [{ classSlug: 'sorcerer', subclassSlug: null, level: 4 }],
+    }
+    expect(reconcileFeatureResourceUsage(before, after, catalog, resources)).toEqual({
+      [sorceryPoints.key]: 5,
+    })
+  })
+
+  it('does not refund a resource when the lost level is reacquired', () => {
+    const before = {
+      ...makeCharacter([{ classSlug: 'monk', subclassSlug: null, level: 2 }]),
+      featureResourcesUsed: { [ki.key]: 2 },
+    }
+    const down = { ...before, classes: [{ classSlug: 'monk', subclassSlug: null, level: 1 }] }
+    const spentAfterDown = reconcileFeatureResourceUsage(before, down, catalog, resources)
+    expect(spentAfterDown).toEqual({})
+    const downCleared = { ...down, featureResourcesUsed: spentAfterDown }
+    const backUp = { ...downCleared, classes: before.classes }
+    expect(reconcileFeatureResourceUsage(downCleared, backUp, catalog, resources)).toEqual({})
+  })
+
+  it('preserves Battle Master usage across a level drop that only reduces its maximum', () => {
+    const before = {
+      ...makeCharacter([{ classSlug: 'fighter', subclassSlug: 'battle-master', level: 15 }]),
+      featureResourcesUsed: { [maneuvers.key]: 6 },
+    }
+    const after = {
+      ...before,
+      classes: [{ classSlug: 'fighter', subclassSlug: 'battle-master', level: 14 }],
+    }
+    expect(reconcileFeatureResourceUsage(before, after, catalog, resources)).toEqual({
+      [maneuvers.key]: 6,
+    })
+  })
+
+  it('clears a subclass ability counter when the subclass is no longer eligible', () => {
+    const before = {
+      ...makeCharacter([{ classSlug: 'cleric', subclassSlug: 'war-domain', level: 1 }]),
+      featureResourcesUsed: { [subclassAbility.key]: 1 },
+    }
+    const after = {
+      ...before,
+      classes: [{ classSlug: 'cleric', subclassSlug: null, level: 1 }],
+    }
+    expect(reconcileFeatureResourceUsage(before, after, catalog, resources)).toEqual({})
   })
 })
 

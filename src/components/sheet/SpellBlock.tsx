@@ -4,11 +4,17 @@ import { Button } from '@/components/ui/button'
 import { SelectionList } from '@/components/SelectionList'
 import { InfoPopup } from '@/components/InfoPopup'
 import { StepperField } from './StepperField'
-import { getSpellcastingInfo, getPreparedSpellCount, isSpellbookCaster } from '@/lib/spellcasting'
-import type { SpellcastingProfile, CasterKind } from '@/lib/spellcasting'
+import {
+  getSpellcastingInfo,
+  isSpellbookCaster,
+  spellSourceKey,
+  getSpellSourceChoices,
+  getSpellPickerLimits,
+  resolveCastingAbility,
+} from '@/lib/spellcasting'
+import type { SpellcastingProfile, CasterKind, SpellSourceChoice } from '@/lib/spellcasting'
 import { useRollDispatch } from '@/lib/useRollDispatch'
 import { abilityModifier } from '@/lib/dice'
-import { ABILITY_FULL_TO_SHORT } from '@/lib/characterSetup'
 import { loadSpellsData } from '@/lib/data'
 import { ORDINALS, LEVEL_GROUP_ORDER, spellGroup, componentStr } from '@/lib/spells'
 import { normalizeCastingTime, ACTION_ECONOMY_ORDER } from '@/lib/actionEconomy'
@@ -21,20 +27,24 @@ import type { ParsedSpellHeal } from '@/lib/spellHeal'
 import { mergeCustomSpells } from '@/lib/customContent'
 import { CustomSpellDialog } from './CustomSpellDialog'
 import { StatBreakdown } from './StatBreakdown'
+import { hasSpellGrantCollision, spellGrantKey, spellInstanceKey, spellsForSource } from '@/lib/spellInstances'
+import { generateId } from '@/lib/uuid'
 import { ClassAbilitiesSection } from './ClassAbilitiesSection'
 import { SelectedFeaturesSection } from './SelectedFeaturesSection'
 import { SpellSlotTracker } from '@/components/shared/SpellSlotTracker'
 import type { CustomSpellDamage } from './CustomSpellDialog'
 import type { FeatureDescriptions } from '@/lib/data'
-import type { ClassAbility, ClassData, ClassFeatureData, SpellData } from '@/types/data'
-import type { Character, CharacterSpell, NewCharacter } from '@/types/character'
+import type { ClassAbility, ClassData, ClassFeatureData, SpellData, SubclassData } from '@/types/data'
+import type { Character, CharacterSpell, ClassEntry, NewCharacter, SpellSource } from '@/types/character'
 import type { SelectionEntry, TabConfig } from '@/components/SelectionList'
-import type { DerivedStats } from '@/lib/characterStats'
+import type { DerivedStats, SpellCastingStats } from '@/lib/characterStats'
 
 interface Props {
   character: Character
   classRecord: ClassData
   classLevel: number
+  /** Subclass-owned casting rules, when the primary class is a casting subclass. */
+  subclass?: SubclassData
   derived: DerivedStats
   // Resource-backed class abilities (Lay on Hands, Rage, Ki …) shown as a section
   // of this block; gated/sized per OWNING class inside ClassAbilitiesSection —
@@ -42,6 +52,10 @@ interface Props {
   classAbilities: ClassAbility[]
   classFeatures: ClassFeatureData | null
   featureDescriptions: FeatureDescriptions
+  /** All class entries/catalogs, so multiclass spell lists can be switched by source. */
+  classEntries?: ClassEntry[]
+  classData?: Record<string, ClassData>
+  subclassData?: Record<string, SubclassData>
   overrideSlotProfile?: SpellcastingProfile
   overrideCasterKind?: CasterKind
   onSave: (changes: Partial<NewCharacter>) => void
@@ -49,6 +63,34 @@ interface Props {
 
 // The raw SpellData.slug field carries a "spell:" prefix; the JSON is keyed without it.
 const normalizeSlug = (slug: string) => slug.replace(/^spell:/, '')
+
+function sourceStateForSpell(
+  cs: CharacterSpell,
+  spell: SpellData | undefined,
+  derived: DerivedStats,
+): {
+  choices: SpellCastingStats[]
+  selected?: SpellCastingStats
+  stats?: SpellCastingStats
+  needsSource: boolean
+} {
+  const all = Object.values(derived.spellcastingBySource)
+  const matching = spell?.classes?.length
+    ? all.filter(stats => spell.classes.includes(stats.spellListClass ?? stats.source.classSlug))
+    : []
+  const choices = matching.length > 0 ? matching : all
+  const selectedStats = cs.source
+    ? choices.find(stats => stats.source.classSlug === cs.source!.classSlug
+      && (cs.source!.subclassSlug === undefined
+        || (stats.source.subclassSlug ?? null) === (cs.source!.subclassSlug ?? null)))
+    : undefined
+  return {
+    choices,
+    selected: selectedStats,
+    stats: selectedStats ?? (choices.length === 1 ? choices[0] : undefined),
+    needsSource: choices.length > 1 && !selectedStats,
+  }
+}
 
 function SpellRow({
   spell,
@@ -64,6 +106,10 @@ function SpellRow({
   onHeal,
   onSetDamage,
   attackRollMode,
+  sourceChoices,
+  selectedSourceKey,
+  onSourceChange,
+  needsSource,
 }: {
   spell: SpellData | undefined
   charSpell: CharacterSpell
@@ -78,6 +124,10 @@ function SpellRow({
   onHeal: () => void
   onSetDamage: (patch: Partial<CharacterSpell>) => void
   attackRollMode?: 'adv' | 'dis'
+  sourceChoices: SpellCastingStats[]
+  selectedSourceKey?: string
+  onSourceChange: (source: SpellSource | undefined) => void
+  needsSource: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const level = spell?.level ?? 0
@@ -144,7 +194,13 @@ function SpellRow({
         )}
 
         <div className="flex items-center gap-1 flex-none">
-          <RollButton label="Hit" rollMode={attackRollMode} onClick={onHit} />
+          <RollButton
+            label="Hit"
+            rollMode={attackRollMode}
+            onClick={onHit}
+            disabled={needsSource}
+            title={needsSource ? 'Choose the class that granted this spell first' : undefined}
+          />
           {hasDamage ? (
             <RollButton label="Dmg" tone="gold" onClick={onDamage} />
           ) : hasHeal ? (
@@ -158,6 +214,21 @@ function SpellRow({
             </span>
           )}
         </div>
+
+        {sourceChoices.length > 1 && (
+          <select
+            value={selectedSourceKey ?? ''}
+            onChange={e => {
+              const selected = sourceChoices.find(choice => choice.key === e.target.value)
+              onSourceChange(selected?.source)
+            }}
+            className="max-w-32 text-[10px] bg-[var(--color-surface-2)] border border-border rounded px-1 py-0.5 flex-none"
+            title="Choose the class that granted this spell"
+          >
+            <option value="">Choose source</option>
+            {sourceChoices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+          </select>
+        )}
 
         {spell && (
           <button
@@ -248,7 +319,7 @@ function SpellRow({
 }
 
 
-export function SpellBlock({ character, classRecord, classLevel, derived, classAbilities, classFeatures, featureDescriptions, overrideSlotProfile, overrideCasterKind, onSave }: Props) {
+export function SpellBlock({ character, classRecord, classLevel, subclass, derived, classAbilities, classFeatures, featureDescriptions, classEntries, classData, subclassData, overrideSlotProfile, overrideCasterKind, onSave }: Props) {
   const [allSpells, setAllSpells] = useState<Record<string, SpellData>>({})
   const [spellListOpen, setSpellListOpen] = useState(false)
   const [customSpellOpen, setCustomSpellOpen] = useState(false)
@@ -267,18 +338,82 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
     [allSpells, character.customSpells],
   )
 
-  const { profile: rawProfile, casterKind: rawCasterKind, spellsKnown: rawSpellsKnown } = getSpellcastingInfo(classRecord, classLevel)
+  // A multiclass sheet has one shared slot tracker, but each class keeps its
+  // own spell list and learned/prepared allowance.  Build the source choices
+  // from the same resolver used for spell provenance so a martial class can
+  // expose Eldritch Knight/Arcane Trickster/Profane Soul without pretending
+  // the primary class is the caster.
+  const sourceEntries = classEntries?.length
+    ? classEntries
+    : [{ classSlug: classRecord.slug, subclassSlug: subclass?.subclassSlug ?? null, level: classLevel }]
+  const sourceCatalog = classData ?? { [classRecord.slug]: classRecord }
+  const sourceSubclasses = subclassData ?? (subclass ? { [subclass.key]: subclass } : {})
+  const casterChoices = useMemo<SpellSourceChoice[]>(() => {
+    const resolved = getSpellSourceChoices(sourceEntries, sourceCatalog, sourceSubclasses)
+    if (resolved.length > 0 || classEntries?.length) return resolved
+    // Preserve the single-class behavior for callers that do not pass the
+    // catalog maps (notably isolated sheet block tests).
+    const info = getSpellcastingInfo(classRecord, classLevel, subclass)
+    return info.casterKind === 'none'
+      ? []
+      : [{
+          key: spellSourceKey({ classSlug: classRecord.slug, subclassSlug: subclass?.subclassSlug ?? null }),
+          source: { classSlug: classRecord.slug, subclassSlug: subclass?.subclassSlug ?? null },
+          className: classRecord.name,
+          ...(subclass?.name ? { subclassName: subclass.name } : {}),
+          spellListClass: info.spellListClass,
+          info,
+        }]
+  }, [sourceEntries, sourceCatalog, sourceSubclasses, classEntries, classRecord, classLevel, subclass])
+  const primarySourceKey = spellSourceKey({ classSlug: classRecord.slug, subclassSlug: subclass?.subclassSlug ?? null })
+  const preferredCaster = casterChoices.find(choice => choice.key === primarySourceKey) ?? casterChoices[0]
+  const [selectedCasterKey, setSelectedCasterKey] = useState(preferredCaster?.key ?? '')
+  useEffect(() => {
+    if (selectedCasterKey && casterChoices.some(choice => choice.key === selectedCasterKey)) return
+    setSelectedCasterKey(preferredCaster?.key ?? '')
+  }, [selectedCasterKey, casterChoices, preferredCaster])
+
+  const selectedCaster = casterChoices.find(choice => choice.key === selectedCasterKey) ?? preferredCaster
+  const selectedSource = selectedCaster?.source
+  const selectedClassRecord = selectedSource
+    ? (sourceCatalog[selectedSource.classSlug] ?? classRecord)
+    : classRecord
+  const selectedSubclass = selectedSource?.subclassSlug
+    ? sourceSubclasses[`${selectedSource.classSlug}:${selectedSource.subclassSlug}`]
+    : (selectedSource?.classSlug === classRecord.slug ? subclass : undefined)
+  const selectedEntry = selectedSource
+    ? sourceEntries.find(entry => entry.classSlug === selectedSource.classSlug
+      && (selectedSource.subclassSlug === undefined
+        || (entry.subclassSlug ?? null) === (selectedSource.subclassSlug ?? null)))
+    : undefined
+  const selectedClassLevel = selectedEntry?.level
+    ?? (selectedSource?.classSlug === classRecord.slug ? classLevel : 0)
+  const selectedInfo = selectedCaster?.info
+    ?? getSpellcastingInfo(selectedClassRecord, selectedClassLevel, selectedSubclass)
+  const { profile: rawProfile, casterKind: rawCasterKind } = selectedInfo
   const profile = overrideSlotProfile ?? rawProfile
   // Non-casters still get a Spellcasting section for continuity (and to hold spells gained
   // from items, feats, multiclassing, or homebrew) — just without the slot/attack/DC box.
   const isCaster = !(profile.kind === 'none' && rawProfile.kind === 'none')
 
-  const casterKind = overrideCasterKind ?? rawCasterKind
+  // The slot profile is shared across a multiclass, but this control is owned
+  // by the selected caster.  Never let the old aggregate prepared/known hint
+  // overwrite that class's own kind (Wizard/Warlock is the key regression).
+  const casterKind = selectedCaster ? rawCasterKind : (overrideCasterKind ?? rawCasterKind)
   const isPreparedCaster = casterKind === 'prepared'
   // Wizard prepares a subset of its spellbook (show the Prepared toggle). Other
   // prepared casters prepare their whole list, so every spell is prepared (no toggle).
-  const isSpellbook = isPreparedCaster && isSpellbookCaster(classRecord.slug)
-  const spellAttackMod = derived.spellAttackBonus
+  const spellListClass = selectedInfo.spellListClass ?? selectedClassRecord.slug
+  const isSpellbook = isPreparedCaster && isSpellbookCaster(spellListClass)
+  const selectedSpellStats = selectedCasterKey
+    ? derived.spellcastingBySource[selectedCasterKey]
+    : undefined
+  const spellAttackMod = selectedSpellStats?.spellAttackBonus ?? derived.spellAttackBonus
+  // A primary martial class may render this block because a secondary caster
+  // supplied the character's spells. Do not falsely stamp new manual/homebrew
+  // entries with the martial class; leave them source-null for the normal
+  // explicit picker when multiple casters are available.
+  const activeClassSource = selectedSource ?? derived.spellcastingBySource[primarySourceKey]?.source
   // Highest level you have slots for — spells above it are castable only as homebrew
   // (RAW: "of a level for which you have spell slots"). Flagged, never blocked.
   const maxSlotLevel =
@@ -287,10 +422,10 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
       : profile.kind === 'pact' ? profile.slotLevel : 0
 
   // Normalized set of slugs the character already knows (strips legacy "spell:" prefix)
-  const alreadyKnown = useMemo(
-    () => new Set(character.spells.map(s => normalizeSlug(s.slug))),
-    [character.spells],
-  )
+  const hasGrantForSource = (slug: string, source: SpellSource | undefined) => character.spells.some(spell =>
+    normalizeSlug(spell.slug) === normalizeSlug(slug)
+      && spellGrantKey({ slug: spell.slug, source: spell.source })
+        === spellGrantKey({ slug, source }))
 
   const toEntry = ([key, s]: [string, SpellData]): SelectionEntry => ({
     slug: key,
@@ -313,27 +448,38 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
 
   const classSpellEntries: SelectionEntry[] = useMemo(() =>
     Object.entries(spellMap)
-      .filter(([key]) => !alreadyKnown.has(key))
-      .filter(([, s]) => s.classes.includes(classRecord.slug))
+      .filter(([key]) => !hasGrantForSource(key, activeClassSource))
+      .filter(([, s]) => s.classes.includes(spellListClass))
       .map(toEntry),
-  [spellMap, alreadyKnown, classRecord.slug, maxSlotLevel])
+  [spellMap, character.spells, spellListClass, maxSlotLevel, activeClassSource])
 
   const allSpellEntries: SelectionEntry[] = useMemo(() =>
     Object.entries(spellMap)
-      .filter(([key]) => !alreadyKnown.has(key))
+      .filter(([key]) => !hasGrantForSource(key, activeClassSource))
       .map(toEntry),
-  [spellMap, alreadyKnown, maxSlotLevel])
+  [spellMap, character.spells, maxSlotLevel, activeClassSource])
 
   const spellTabs: TabConfig[] = useMemo(() => [
-    { label: classRecord.name, entries: classSpellEntries, groupOrder: LEVEL_GROUP_ORDER },
+    {
+      label: selectedCaster
+        ? `${selectedCaster.className}${selectedCaster.subclassName ? ` (${selectedCaster.subclassName})` : ''}`
+        : selectedClassRecord.name,
+      entries: classSpellEntries,
+      groupOrder: LEVEL_GROUP_ORDER,
+    },
     { label: 'All Spells', entries: allSpellEntries, groupOrder: LEVEL_GROUP_ORDER },
-  ], [classSpellEntries, allSpellEntries, classRecord.name])
+  ], [classSpellEntries, allSpellEntries, selectedCaster, selectedClassRecord.name])
 
   function addSpell(key: string) {
     // Single-model prepared casters (cleric/druid/paladin/artificer) prepare their
     // whole list, so a newly added spell is prepared immediately. Wizard (spellbook)
     // and known casters add unprepared.
-    onSave({ spells: [...character.spells, { slug: key, prepared: isPreparedCaster && !isSpellbook }] })
+    onSave({ spells: [...character.spells, {
+      id: generateId(),
+      slug: key,
+      prepared: isPreparedCaster && !isSpellbook,
+      ...(activeClassSource ? { source: activeClassSource } : {}),
+    }] })
     setSpellListOpen(false)
   }
 
@@ -341,7 +487,12 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
   // merged spell map) AND add the known-spell instance, with optional damage on
   // the instance (#6a). One write.
   function createCustomSpell(spell: SpellData, damage: CustomSpellDamage | null) {
-    const instance: CharacterSpell = { slug: spell.slug, prepared: isPreparedCaster && !isSpellbook }
+    const instance: CharacterSpell = {
+      id: generateId(),
+      slug: spell.slug,
+      prepared: isPreparedCaster && !isSpellbook,
+      ...(activeClassSource ? { source: activeClassSource } : {}),
+    }
     if (damage) { instance.damageDice = damage.dice; if (damage.type) instance.damageType = damage.type }
     onSave({
       customSpells: [...(character.customSpells ?? []), spell],
@@ -351,21 +502,32 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
   }
 
   function removeSpell(key: string) {
-    onSave({ spells: character.spells.filter(s => normalizeSlug(s.slug) !== key) })
+    onSave({ spells: character.spells.filter((s, index) => spellInstanceKey(s, index) !== key) })
   }
 
   function updateSpellDamage(key: string, patch: Partial<CharacterSpell>) {
     onSave({
-      spells: character.spells.map(s =>
-        normalizeSlug(s.slug) === key ? { ...s, ...patch } : s,
+      spells: character.spells.map((s, index) =>
+        spellInstanceKey(s, index) === key ? { ...s, ...patch } : s,
       ),
     })
   }
 
   function togglePrepared(key: string) {
     onSave({
-      spells: character.spells.map(s =>
-        normalizeSlug(s.slug) === key ? { ...s, prepared: !s.prepared } : s,
+      spells: character.spells.map((s, index) =>
+        spellInstanceKey(s, index) === key ? { ...s, prepared: !s.prepared } : s,
+      ),
+    })
+  }
+
+  function updateSpellSource(key: string, source: SpellSource | undefined) {
+    if (hasSpellGrantCollision(character.spells, key, source)) return
+    onSave({
+      spells: character.spells.map((s, index) =>
+        spellInstanceKey(s, index) === key
+          ? { ...s, ...(source ? { source } : { source: undefined }) }
+          : s,
       ),
     })
   }
@@ -409,28 +571,38 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
     : character.spells.filter(cs => classifySpell(cs) === spellFilter).length
 
   // "Spells Known" card indicator (mirrors the creation wizard): a total
-  // (cantrips + known/prepared) plus a per-level breakdown. Totals are a
-  // per-class concept, so they use the primary classRecord/classLevel; per-level
-  // denominators use the (override-aware) slot profile. Per the wizard, the
-  // per-level denominator is the slot count and is informational only (BUG-24).
-  const castingShort = classRecord.spellcasting?.ability
-    ? ABILITY_FULL_TO_SHORT[classRecord.spellcasting.ability.toLowerCase()]
-    : undefined
-  const castingMod = castingShort ? abilityModifier(derived.effectiveAbilities[castingShort]) : 0
-  const cantripsSelected = (spellsByLevel.get(0) ?? []).length
-  const spellsSelected = character.spells.length - cantripsSelected
+  // (cantrips + known/prepared) plus a per-level breakdown. The selected source
+  // owns these limits; shared multiclass slots only govern what levels can be
+  // cast/upcast. Source-less legacy spells remain visible in each class view so
+  // an older character can still be reviewed and assigned explicitly per row.
+  const castingAbility = resolveCastingAbility(
+    selectedInfo.castingAbility ?? selectedClassRecord.spellcasting?.ability,
+    derived.effectiveAbilities,
+  )
+  const castingMod = castingAbility ? abilityModifier(derived.effectiveAbilities[castingAbility]) : 0
+  const selectedSpells = selectedSource
+    ? spellsForSource(character.spells, selectedSource, casterChoices.length)
+    : character.spells.filter(spell => Boolean(spell.source))
+  const selectedSpellLevels = new Map<number, CharacterSpell[]>()
+  for (const spell of selectedSpells) {
+    const level = spellMap[normalizeSlug(spell.slug)]?.level ?? 0
+    const list = selectedSpellLevels.get(level) ?? []
+    list.push(spell)
+    selectedSpellLevels.set(level, list)
+  }
+  const cantripsSelected = (selectedSpellLevels.get(0) ?? []).length
+  const spellsSelected = selectedSpells.length - cantripsSelected
   // Prepared = leveled spells with the prepared flag set. Every prepared caster has
   // the toggle on the sheet; single-model casters' spells default to prepared on add,
   // so this still reads as their whole list until they unprepare something.
-  const preparedCount = character.spells.filter(s => {
+  const preparedCount = selectedSpells.filter(s => {
     const sp = spellMap[normalizeSlug(s.slug)]
     return (sp?.level ?? 0) > 0 && s.prepared
   }).length
-  const cantripLimit = rawProfile.kind === 'none' ? 0 : rawProfile.cantripsKnown
-  const spellLimit = isPreparedCaster
-    ? getPreparedSpellCount(classRecord.slug, classLevel, castingMod)
-    : rawSpellsKnown
-  const spellLimitLabel = isPreparedCaster ? 'Prepared' : 'Known'
+  const pickerLimits = getSpellPickerLimits(selectedInfo, spellListClass, selectedClassLevel, castingMod)
+  const cantripLimit = rawProfile.kind === 'none' ? 0 : pickerLimits.cantripsKnown
+  const spellLimit = pickerLimits.spellLimit
+  const spellLimitLabel = pickerLimits.spellLimitLabel
   // Known casters show total selected; prepared casters show the prepared count.
   // Either way the limit is a soft homebrew cap — going over just flags red.
   const spellCountShown = isPreparedCaster ? preparedCount : spellsSelected
@@ -489,7 +661,7 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
                 title="What's affecting spell save DC?"
                 className="flex items-center gap-1 mx-auto hover:opacity-75 transition-opacity"
               >
-                <span className="text-sm font-bold">{derived.spellSaveDC}</span>
+                <span className="text-sm font-bold">{selectedSpellStats?.spellSaveDC ?? derived.spellSaveDC}</span>
                 <Pencil className="h-2.5 w-2.5 text-muted-foreground" />
               </button>
               {!!character.spellBonusModifier && (
@@ -532,6 +704,23 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
             Spells Known
           </p>
           <div className="flex items-center gap-1">
+            {casterChoices.length > 1 && (
+              <label className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                <span>Spellcasting class</span>
+                <select
+                  aria-label="Spellcasting class"
+                  value={selectedCaster?.key ?? ''}
+                  onChange={e => setSelectedCasterKey(e.target.value)}
+                  className="max-w-36 bg-[var(--color-surface-2)] border border-border rounded px-1.5 py-1 text-[10px] text-foreground"
+                >
+                  {casterChoices.map(choice => (
+                    <option key={choice.key} value={choice.key}>
+                      {choice.className}{choice.subclassName ? ` (${choice.subclassName})` : ''} · Lv {sourceEntries.find(entry => spellSourceKey({ classSlug: entry.classSlug, subclassSlug: entry.subclassSlug ?? null }) === choice.key)?.level ?? '?'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -562,6 +751,9 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
               {spellLimitLabel} {spellCountShown}{spellLimit > 0 && `/${spellLimit}`}
               {overLimit ? ' (homebrew)' : ''}
             </span>
+            {selectedCaster && (
+              <span className="ml-1.5">· {selectedCaster.className} Lv {selectedClassLevel}</span>
+            )}
           </p>
         ) : (
           <p className="text-xs text-muted-foreground mb-1">
@@ -606,9 +798,14 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
                     {level === 0 ? 'Cantrips' : `${ORDINALS[level]} Level`}
                   </p>
                   {spells.map(cs => {
+                    const instanceKey = spellInstanceKey(cs, character.spells.indexOf(cs))
                     const sp = spellMap[normalizeSlug(cs.slug)]
                     const spellLevel = sp?.level ?? 0
                     const label = sp?.name ?? normalizeSlug(cs.slug)
+                    const sourceState = sourceStateForSpell(cs, sp, derived)
+                    const spellStats = sourceState.stats
+                    const rowSpellAttackMod = spellStats?.spellAttackBonus ?? spellAttackMod
+                    const rowSpellAttackBreakdown = spellStats?.breakdowns.spellAttack ?? derived.breakdowns.spellAttack
                     // Per-character override wins; otherwise fall back to the damage
                     // auto-detected from the spell's text.
                     const catalog = sp ? parseSpellDamage(sp) : null
@@ -618,17 +815,18 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
                     const dmgPerLevel = cs.damagePerLevel ?? catalog?.perLevel ?? undefined
                     return (
                       <SpellRow
-                        key={cs.slug}
+                        key={instanceKey}
                         charSpell={cs}
                         spell={sp}
                         attackRollMode={derived.attackRollState}
-                        showPreparedToggle={isPreparedCaster}
+                        showPreparedToggle={isPreparedCaster
+                          && (!cs.source || !selectedCasterKey || spellSourceKey(cs.source) === selectedCasterKey)}
                         homebrew={spellLevel > maxSlotLevel}
                         catalogDamage={catalog}
                         catalogHeal={heal}
-                        onTogglePrepared={() => togglePrepared(normalizeSlug(cs.slug))}
-                        onRemove={() => removeSpell(normalizeSlug(cs.slug))}
-                        onHit={() => dispatch({ type: 'attack', label, modifier: spellAttackMod, bonuses: derived.breakdowns.spellAttack.map(s => ({ label: s.label, amount: s.amount })) })}
+                        onTogglePrepared={() => togglePrepared(instanceKey)}
+                        onRemove={() => removeSpell(instanceKey)}
+                        onHit={() => dispatch({ type: 'attack', label, modifier: rowSpellAttackMod, bonuses: rowSpellAttackBreakdown.map(s => ({ label: s.label, amount: s.amount })) })}
                         onDamage={() => dispatchDamage({
                           label,
                           baseDice: dmgDice,
@@ -641,13 +839,17 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
                         onHeal={() => heal && dispatchDamage({
                           label,
                           baseDice: heal.dice,
-                          damageBonus: heal.addsMod ? castingMod : 0,
+                          damageBonus: heal.addsMod ? (spellStats?.castingAbilityMod ?? castingMod) : 0,
                           mode: 'heal',
                           scaling: spellLevel === 0
                             ? undefined
                             : { kind: 'leveled', baseLevel: spellLevel, perLevel: heal.perLevel ?? undefined, maxLevel: 9 },
                         })}
-                        onSetDamage={patch => updateSpellDamage(normalizeSlug(cs.slug), patch)}
+                        onSetDamage={patch => updateSpellDamage(instanceKey, patch)}
+                        sourceChoices={sourceState.choices}
+                        selectedSourceKey={sourceState.selected?.key}
+                        onSourceChange={source => updateSpellSource(instanceKey, source)}
+                        needsSource={sourceState.needsSource}
                       />
                     )
                   })}
@@ -670,7 +872,7 @@ export function SpellBlock({ character, classRecord, classLevel, derived, classA
 
       <CustomSpellDialog
         open={customSpellOpen}
-        classSlug={classRecord.slug}
+        classSlug={selectedClassRecord.slug}
         onClose={() => setCustomSpellOpen(false)}
         onCreate={createCustomSpell}
       />

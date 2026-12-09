@@ -289,4 +289,47 @@ export const migrations: Migration[] = [
       db.run(`UPDATE characters SET legacy_languages = languages, languages = '[]'`)
     },
   },
+  {
+    version: 24,
+    up: (db) => {
+      // Per-spell class provenance.  Existing rows remain intentionally
+      // ambiguous (NULL source) so the sheet can present an explicit choice
+      // when more than one caster can provide a legacy spell.
+      db.run(`ALTER TABLE character_spells ADD COLUMN source_class_slug TEXT`)
+      db.run(`ALTER TABLE character_spells ADD COLUMN source_subclass_slug TEXT`)
+    },
+  },
+  {
+    version: 25,
+    up: (db) => {
+      // A slug is not a row identity: two classes can grant the same spell.
+      // Rebuild the table so undo/edit operations can address one grant without
+      // violating the old (character_id, spell_slug) primary key.
+      db.run(`
+        CREATE TABLE character_spells_v25 (
+          character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+          spell_instance_id TEXT NOT NULL DEFAULT '',
+          spell_slug TEXT NOT NULL,
+          prepared INTEGER NOT NULL DEFAULT 0,
+          damage_dice TEXT,
+          damage_type TEXT,
+          damage_per_level TEXT,
+          source_class_slug TEXT,
+          source_subclass_slug TEXT,
+          PRIMARY KEY (character_id, spell_instance_id)
+        )
+      `)
+      db.run(`
+        INSERT INTO character_spells_v25
+          (character_id, spell_instance_id, spell_slug, prepared, damage_dice, damage_type,
+           damage_per_level, source_class_slug, source_subclass_slug)
+        SELECT character_id, spell_slug, spell_slug, prepared, damage_dice, damage_type,
+          damage_per_level, source_class_slug, source_subclass_slug
+        FROM character_spells
+      `)
+      db.run(`DROP TABLE character_spells`)
+      db.run(`ALTER TABLE character_spells_v25 RENAME TO character_spells`)
+      db.run(`CREATE INDEX idx_character_spells_char ON character_spells(character_id)`)
+    },
+  },
 ]

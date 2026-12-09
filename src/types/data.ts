@@ -339,6 +339,27 @@ export interface SubclassData {
   choiceLevel: number
   description: string
   features: Record<string, Array<{ name: string; description: string }>>
+  /**
+   * Structured casting rules for subclasses whose class table is otherwise
+   * non-spellcasting (for example Eldritch Knight).  The class-level keys are
+   * strings in JSON so this stays lossless through the data pipeline.
+   */
+  spellcasting?: SubclassSpellcasting
+}
+
+export interface SubclassSpellcasting {
+  kind: 'standard' | 'pact'
+  unlockLevel: number
+  /** Spell-list owner used when filtering the subclass's learned spells. */
+  spellListClass: string
+  /** Casting ability as written in the rules/catalog (e.g. "Intelligence"). */
+  ability?: string
+  /** Latest progression row at or below the owning class level. */
+  slotsByLevel: Record<string, Record<string, number>>
+  spellsKnownByLevel: Record<string, number>
+  cantripsKnownByLevel: Record<string, number>
+  /** For standard third-casters, multiclassing uses floor(level / 3). */
+  multiclassContribution?: 'third' | 'full' | 'half'
 }
 
 export interface Background {

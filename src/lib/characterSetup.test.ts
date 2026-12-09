@@ -102,4 +102,52 @@ describe('prepared-spell model by caster type', () => {
     expect(prepared('mage-armor')).toBe(false)
     expect(prepared('fire-bolt')).toBe(false)
   })
+
+  it('preserves per-spell class provenance through the edit wizard round-trip', () => {
+    const character: Character = {
+      ...defaultCharacter('Multiclass Wiz'),
+      id: 'x', createdAt: 0, updatedAt: 0,
+      class: 'wizard',
+      classes: [
+        { classSlug: 'wizard', subclassSlug: null, level: 5 },
+        { classSlug: 'cleric', subclassSlug: null, level: 1 },
+      ],
+      level: 6,
+      spells: [
+        { slug: 'fire-bolt', prepared: false, source: { classSlug: 'wizard', subclassSlug: null } },
+        { slug: 'bless', prepared: true, source: { classSlug: 'cleric', subclassSlug: null } },
+        { slug: 'shield', prepared: false },
+      ],
+    }
+    const draft = characterToDraft(character, { ...SPELLS, bless: { level: 1 } } as unknown as Record<string, SpellData>)
+    expect(draft.spellSources).toEqual({
+      'fire-bolt': { classSlug: 'wizard', subclassSlug: null },
+      bless: { classSlug: 'cleric', subclassSlug: null },
+    })
+    const nc = draftToNewCharacter({ ...draft, classSlug: 'wizard' }, dataWith('wizard', 'Wizard'))
+    expect(nc.spells.find(s => s.slug === 'fire-bolt')?.source)
+      .toEqual({ classSlug: 'wizard', subclassSlug: null })
+    // Edit mode preserves an unresolved legacy entry instead of silently
+    // reassigning it to the primary class.
+    expect(nc.spells.find(s => s.slug === 'shield')?.source).toBeUndefined()
+  })
+
+  it('leaves a soft-locked manual spell source-less for a non-caster', () => {
+    const fighter = {
+      ...preparedClass('fighter', 'Fighter'),
+      spellcasting: null,
+      levels: {
+        '5': { proficiency_bonus: 3, features: [], class_specific: {} },
+      },
+    } as unknown as ClassData
+    const data = dataWith('fighter', 'Fighter')
+    data.classes.fighter = fighter
+    const draft = {
+      ...INITIAL_DRAFT,
+      name: 'Manual', classSlug: 'fighter', level: 5,
+      spellSlugs: ['magic-missile'],
+    }
+    const nc = draftToNewCharacter(draft, data)
+    expect(nc.spells[0].source).toBeUndefined()
+  })
 })

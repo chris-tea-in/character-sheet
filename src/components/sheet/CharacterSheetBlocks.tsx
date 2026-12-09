@@ -66,6 +66,13 @@ export function CharacterSheetBlocks({
           character={character}
           classRecord={sheet.classRecord}
           classLevel={sheet.primaryClassLevel}
+          classEntries={character.classes?.length
+            ? character.classes
+            : character.class
+              ? [{ classSlug: character.class, subclassSlug: character.subclass, level: character.level }]
+              : []}
+          classData={data.setupData?.classes}
+          subclassData={data.setupData?.subclasses}
           derived={sheet.derived}
           classAbilities={data.setupData?.classAbilities ?? []}
           classFeatures={data.setupData?.classFeatures ?? null}

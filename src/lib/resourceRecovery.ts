@@ -10,13 +10,21 @@ type RecoveryState = Pick<
 const hasPositiveUsage = (usage: Partial<Record<string | number, number>>) =>
   Object.values(usage).some(value => (value ?? 0) > 0)
 
+function hasPositiveSpellSlotUsage(usage: NewCharacter['spellSlotsUsed']): boolean {
+  if (hasPositiveUsage(usage)) return true
+  const history = (usage as NewCharacter['spellSlotsUsed'] & {
+    __poolHistory?: Record<string, number>
+  }).__poolHistory
+  return Object.values(history ?? {}).some(value => (value ?? 0) > 0)
+}
+
 export function buildResourceRecoveryPatch(
   character: RecoveryState,
   scope: RecoveryScope,
 ): Partial<NewCharacter> {
   const patch: Partial<NewCharacter> = {}
 
-  if ((scope === 'spell-slots' || scope === 'all') && hasPositiveUsage(character.spellSlotsUsed)) {
+  if ((scope === 'spell-slots' || scope === 'all') && hasPositiveSpellSlotUsage(character.spellSlotsUsed)) {
     patch.spellSlotsUsed = {}
   }
   if ((scope === 'class-resources' || scope === 'all') && hasPositiveUsage(character.featureResourcesUsed)) {

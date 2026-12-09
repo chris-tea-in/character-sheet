@@ -14,14 +14,17 @@ function caster(slug: string, kind: 'prepared' | 'known' | 'pact'): ClassData {
 describe('level-up spell preparation (BUG-108)', () => {
   it.each(['cleric', 'druid', 'paladin', 'artificer'])('prepares %s leveled selections', slug => {
     expect(buildLevelUpSpells(caster(slug, 'prepared'), 2, ['guidance'], ['bless']))
-      .toEqual([{ slug: 'guidance', prepared: false }, { slug: 'bless', prepared: true }])
+      .toEqual([
+        expect.objectContaining({ slug: 'guidance', prepared: false }),
+        expect.objectContaining({ slug: 'bless', prepared: true }),
+      ])
   })
   it('adds Wizard spellbook entries unprepared', () => {
     expect(buildLevelUpSpells(caster('wizard', 'prepared'), 2, [], ['shield']))
-      .toEqual([{ slug: 'shield', prepared: false }])
+      .toEqual([expect.objectContaining({ slug: 'shield', prepared: false })])
   })
   it.each([['bard', 'known'], ['warlock', 'pact']] as const)('does not prepare %s spells', (slug, kind) => {
     expect(buildLevelUpSpells(caster(slug, kind), 2, [], ['spell']))
-      .toEqual([{ slug: 'spell', prepared: false }])
+      .toEqual([expect.objectContaining({ slug: 'spell', prepared: false })])
   })
 })

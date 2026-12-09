@@ -152,6 +152,14 @@ function validateCustomSpell(value: unknown): boolean {
     && isNullableString(value.at_higher_levels) && isStringArray(value.classes)
 }
 
+function validateSpellSource(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  return typeof value.classSlug === 'string'
+    && (value.subclassSlug === undefined
+      || value.subclassSlug === null
+      || typeof value.subclassSlug === 'string')
+}
+
 function validateCustomTool(value: unknown): boolean {
   return isRecord(value) && value.category === 'tool'
     && typeof value.name === 'string' && typeof value.tool_category === 'string'
@@ -272,9 +280,25 @@ export function validateCharacter(c: unknown): ValidationResult {
   // blob commonly drops this shape.
   if (!Array.isArray(o.spells))
     return { ok: false, reason: 'spells is not an array' }
+  const spellIds = new Set<string>()
+  const spellGrants = new Set<string>()
   for (const s of o.spells as unknown[]) {
-    if (!s || typeof s !== 'object' || typeof (s as Record<string, unknown>).slug !== 'string')
+    if (!s || typeof s !== 'object' || Array.isArray(s) || typeof (s as Record<string, unknown>).slug !== 'string')
       return { ok: false, reason: 'a spell entry is missing a string slug' }
+    const spell = s as Record<string, unknown>
+    if (spell.id !== undefined && (typeof spell.id !== 'string' || !spell.id.trim()))
+      return { ok: false, reason: 'a spell entry has an invalid id' }
+    if (typeof spell.id === 'string') {
+      if (spellIds.has(spell.id)) return { ok: false, reason: 'spell instance ids must be unique' }
+      spellIds.add(spell.id)
+    }
+    const source = spell.source
+    if (source !== undefined && source !== null && !validateSpellSource(source))
+      return { ok: false, reason: 'a spell entry has a malformed source' }
+    const sourceRecord = source && typeof source === 'object' ? source as Record<string, unknown> : undefined
+    const grantKey = `${spell.slug}\u0000${sourceRecord?.classSlug ?? ''}\u0000${sourceRecord?.subclassSlug ?? ''}`
+    if (spellGrants.has(grantKey)) return { ok: false, reason: 'spell grants must be unique by source' }
+    spellGrants.add(grantKey)
   }
 
   if (o.conditions !== undefined) {

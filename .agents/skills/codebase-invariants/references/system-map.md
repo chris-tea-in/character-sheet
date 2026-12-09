@@ -189,3 +189,5 @@ silently. Weapon/firearm `damage_dice`/`damage_type` are nullable; consumers mus
 null-guard. `data/` and `public/data/`
 are gitignored: data fixes have no commits and must be re-applied if `data/` is
 restored from backup.
+
+Spell acquisition flows from creation, level-up or the sheet into CharacterSpell rows. Each row carries a stable ID and optional class/subclass source. SQLite migration 25 preserves separate grants of the same catalog spell. Spells and Combat resolve per-source stats through spellcastingBySource. LevelGains.spellGrants identifies the exact rows for undo (INV-15).
