@@ -765,6 +765,56 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
               {canApply ? 'Level Up!' : 'Level Up anyway'}
             </Button>
           </DialogFooter>
+
+          {/* Keep the portaled picker inside this dialog’s React tree so a touch
+              that closes the picker cannot also dismiss the level-up dialog. */}
+          {(() => {
+            const info = featurePickerKey ? featureGroups.find(g => g.group.key === featurePickerKey) : null
+            if (!info) return null
+            const taken = new Set([
+              ...(character.classFeatureChoices[info.group.key] ?? []),
+              ...(featurePicks[info.group.key] ?? []),
+            ])
+            const selectedOptionSlugs = allSelectedOptionSlugs(character.classFeatureChoices)
+            for (const { group } of featureGroups) {
+              for (const slug of featurePicks[group.key] ?? []) selectedOptionSlugs.add(slug)
+            }
+            const prereqCtx = {
+              classLevel: newLevel,
+              selectedOptionSlugs,
+              knownSpellSlugs: new Set([
+                ...character.spells.map(s => s.slug.replace(/^spell:/, '')),
+                ...newCantrips,
+              ]),
+            }
+            const entries = info.group.options
+              .filter(o => !taken.has(o.slug))
+              .map(o => ({
+                slug: o.slug,
+                detail: featureOptionToDetail(o),
+                warning: meetsFeatureOptionPrereqs(o, prereqCtx) ? undefined : 'Req not met',
+              }))
+            return (
+              <SelectionList
+                entries={entries}
+                value=""
+                title={`Choose ${info.group.label}`}
+                open={featurePickerKey !== null}
+                multiSelect={info.delta - (featurePicks[info.group.key]?.length ?? 0) > 1}
+                onClose={() => setFeaturePickerKey(null)}
+                onSelect={slug => {
+                  const cur = featurePicks[info.group.key] ?? []
+                  // Soft cap: adding past the level's delta is allowed (homebrew); the
+                  // group render flags it. Close once at/over the delta so each extra
+                  // pick is a deliberate reopen.
+                  if (!cur.includes(slug)) {
+                    setFeaturePicks(p => ({ ...p, [info.group.key]: [...(p[info.group.key] ?? []), slug] }))
+                  }
+                  if (cur.length + 1 >= info.delta) setFeaturePickerKey(null)
+                }}
+              />
+            )
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -840,55 +890,6 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
           setFeatPickerOpen(false)
         }}
       />
-
-      {/* Feature picker (maneuvers, invocations, …) */}
-      {(() => {
-        const info = featurePickerKey ? featureGroups.find(g => g.group.key === featurePickerKey) : null
-        if (!info) return null
-        const taken = new Set([
-          ...(character.classFeatureChoices[info.group.key] ?? []),
-          ...(featurePicks[info.group.key] ?? []),
-        ])
-        const selectedOptionSlugs = allSelectedOptionSlugs(character.classFeatureChoices)
-        for (const { group } of featureGroups) {
-          for (const slug of featurePicks[group.key] ?? []) selectedOptionSlugs.add(slug)
-        }
-        const prereqCtx = {
-          classLevel: newLevel,
-          selectedOptionSlugs,
-          knownSpellSlugs: new Set([
-            ...character.spells.map(s => s.slug.replace(/^spell:/, '')),
-            ...newCantrips,
-          ]),
-        }
-        const entries = info.group.options
-          .filter(o => !taken.has(o.slug))
-          .map(o => ({
-            slug: o.slug,
-            detail: featureOptionToDetail(o),
-            warning: meetsFeatureOptionPrereqs(o, prereqCtx) ? undefined : 'Req not met',
-          }))
-        return (
-          <SelectionList
-            entries={entries}
-            value=""
-            title={`Choose ${info.group.label}`}
-            open={featurePickerKey !== null}
-            multiSelect={info.delta - (featurePicks[info.group.key]?.length ?? 0) > 1}
-            onClose={() => setFeaturePickerKey(null)}
-            onSelect={slug => {
-              const cur = featurePicks[info.group.key] ?? []
-              // Soft cap: adding past the level's delta is allowed (homebrew); the
-              // group render flags it. Close once at/over the delta so each extra
-              // pick is a deliberate reopen.
-              if (!cur.includes(slug)) {
-                setFeaturePicks(p => ({ ...p, [info.group.key]: [...(p[info.group.key] ?? []), slug] }))
-              }
-              if (cur.length + 1 >= info.delta) setFeaturePickerKey(null)
-            }}
-          />
-        )
-      })()}
 
       {/* Feat detail popup */}
       {chosenFeat && chosenFeatData && (
