@@ -2,8 +2,10 @@ import { chromium } from 'playwright'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { createServer } from 'vite'
 
-const BASE_URL = process.env.BASE_URL ?? 'http://127.0.0.1:5173'
+const DEV_PORT = Number(process.env.DEV_PORT ?? '5197')
+const BASE_URL = process.env.BASE_URL ?? `http://127.0.0.1:${DEV_PORT}`
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url))
 const base = JSON.parse(readFileSync(join(repo, '.agents/skills/verify/drivers/verify-dummy.json'), 'utf8')).character
 const classes = JSON.parse(readFileSync(join(repo, 'public/data/classes.json'), 'utf8'))
@@ -16,9 +18,20 @@ const byClass = Object.values(subclasses).reduce((map, entry) => {
 const results = []
 const record = (row) => { results.push(row); console.log(JSON.stringify(row)) }
 
-const browser = await chromium.launch()
-const page = await browser.newPage({ viewport: { width: 1000, height: 1400 } })
-page.setDefaultTimeout(12000)
+let devServer
+let browser
+try {
+  if (!process.env.BASE_URL) {
+    devServer = await createServer({
+      root: repo,
+      server: { host: '127.0.0.1', port: DEV_PORT, strictPort: true },
+      logLevel: 'error',
+    })
+    await devServer.listen()
+  }
+  browser = await chromium.launch()
+  const page = await browser.newPage({ viewport: { width: 1000, height: 1400 } })
+  page.setDefaultTimeout(12000)
 
 async function dismissWhatsNew() {
   try {
@@ -78,10 +91,22 @@ for (const cls of Object.values(classes)) {
     const levelRow = page.getByText('Level', { exact: true }).last().locator('xpath=..')
     for (let i = 0; i < 3; i++) {
       await levelRow.getByRole('button', { name: '−' }).click()
-      await page.waitForTimeout(200)
+      // These matrix fixtures intentionally seed legacy/incomplete gains. The
+      // level-only fallback is the explicit answer for each review dialog.
+      const chooser = page.getByRole('dialog').filter({ hasText: 'Which class loses a level?' }).last()
+      if (await chooser.count()) {
+        await chooser.getByRole('button').filter({ hasText: cls.name }).click()
+      }
+      const review = page.getByRole('dialog').filter({ hasText: /Undo .* level/ }).last()
+      await review.waitFor({ state: 'visible' })
+      await review.getByRole('button', { name: 'Remove level only', exact: true }).click()
+      await review.waitFor({ state: 'detached' }).catch(() => {})
     }
-    await page.getByRole('button', { name: 'Remove class' }).click()
-    await page.waitForTimeout(500)
+    const removeClass = page.getByRole('button', { name: 'Remove class' })
+    if (await removeClass.count()) {
+      await removeClass.click()
+    }
+    await page.getByText('Choose class…', { exact: true }).first().waitFor()
     row.remove = await page.getByText('Choose class…', { exact: true }).count() > 0
     await page.reload()
     await page.getByText('Identity', { exact: true }).waitFor()
@@ -89,9 +114,11 @@ for (const cls of Object.values(classes)) {
   } catch (error) {
     row.error = String(error).slice(0, 300)
   }
-  record(row)
+    record(row)
+  }
+} finally {
+  if (browser) await browser.close()
+  if (devServer) await devServer.close()
 }
-
-await browser.close()
 console.log('MATRIX_SUMMARY', JSON.stringify(results))
 process.exitCode = results.some(row => !!row.error || !row.initial || !row.reload || !row.hitDieVisible || !row.remove || !row.removeReload) ? 1 : 0

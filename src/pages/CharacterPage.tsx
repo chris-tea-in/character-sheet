@@ -19,7 +19,7 @@ import { DiceRollModal } from '@/components/sheet/DiceRollModal'
 import { StepperField } from '@/components/sheet/StepperField'
 import { LevelUpDialog } from '@/components/sheet/LevelUpDialog'
 import { LevelGainsReview } from '@/components/sheet/LevelGainsReview'
-import { captureLevelGains, hasAmbiguousLegacySpellGains, undoLevelGains } from '@/lib/levelGains'
+import { captureLevelGains, hasAmbiguousLegacySpellGains, isCompleteLevelGains, undoLevelGains } from '@/lib/levelGains'
 import { levelForXp, xpToNext } from '@/lib/xp'
 import { resolveRace, mergeCampaignEquipment } from '@/lib/customContent'
 import { CustomRaceDialog } from '@/components/sheet/CustomRaceDialog'
@@ -1022,7 +1022,8 @@ export default function CharacterPage() {
     const legacySpellAmbiguous = target.classSlug && gains
       ? hasAmbiguousLegacySpellGains(character, gains, undoOwner)
       : false
-    if (target.classSlug && !reviewed && (!gains || gains.needsReview || legacySpellAmbiguous)) {
+    const completeHistory = isCompleteLevelGains(gains)
+    if (target.classSlug && !reviewed && (!completeHistory || legacySpellAmbiguous)) {
       setLevelDownOpen(false)
       setReviewClass(classIdx)
       return
@@ -1030,12 +1031,38 @@ export default function CharacterPage() {
     const removing = target.level === 1
     const history = { ...target.levelGains }
     delete history[target.level]
-    const unlock = setupData?.subclasses[`${target.classSlug}:${target.subclassSlug}`]?.choiceLevel ?? 0
-    const subclassSlug = target.subclassSlug === gains?.subclass || target.level <= unlock ? null : target.subclassSlug
+    // Only complete history (or an explicit manual review choice) can prove
+    // this level added the subclass. Legacy/partial records retain the
+    // existing subclass until the class itself is removed.
+    const subclassAddedByThisLevel = Boolean(gains?.subclass && (
+      completeHistory || reviewed
+    ) && gains.subclass === target.subclassSlug)
+    const subclassSlug = subclassAddedByThisLevel ? null : target.subclassSlug
     const updatedClasses = removing
       ? identityClasses.filter((_, i) => i !== classIdx)
       : identityClasses.map((c, i) => i === classIdx ? { ...c, level: c.level - 1, subclassSlug, levelGains: history } : c)
     const primary = updatedClasses[0]
+
+    // A legacy/partial history was never authoritative enough to infer which
+    // class-owned resources, saves, slots, or spell sources belong to this
+    // level. The review dialog is the explicit decision boundary: persist only
+    // the class structure and the gains the player selected, bypassing the
+    // complete-history reconciliation below. In particular, do not call save()
+    // here because it intentionally reconciles stale spell provenance.
+    if (reviewed !== undefined && target.classSlug) {
+      const explicitChanges = undoLevelGains(character, gains ?? {}, undoOwner)
+      update(character.id, {
+        ...explicitChanges,
+        class: primary?.classSlug ?? '',
+        subclass: primary?.subclassSlug ?? null,
+        level: primary ? updatedClasses.reduce((s, c) => s + c.level, 0) : 1,
+        classes: updatedClasses,
+      })
+      setLevelDownOpen(false)
+      setReviewClass(null)
+      return
+    }
+
     const backgroundTools = setupData?.backgrounds[character.background]?.tool_proficiencies ?? []
     const changes = undoLevelGains(character, {
       ...gains,
@@ -1567,7 +1594,9 @@ export default function CharacterPage() {
       {/* Choose which class loses a level, including its last level. */}
       {reviewClass !== null && identityClasses[reviewClass] && <LevelGainsReview
         character={character} entry={identityClasses[reviewClass]}
-        onClose={() => setReviewClass(null)} onApply={gains => handleClassLevelDrop(reviewClass, gains)}
+        onClose={() => setReviewClass(null)}
+        onLevelOnly={() => handleClassLevelDrop(reviewClass, {})}
+        onApply={gains => handleClassLevelDrop(reviewClass, gains)}
       />}
       {levelDownOpen && (
         <Dialog open onOpenChange={o => !o && setLevelDownOpen(false)}>

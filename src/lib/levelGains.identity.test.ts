@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Character } from '../types/character'
-import { captureLevelGains, hasAmbiguousLegacySpellGains, legacySafeSpellInstanceKeys, undoLevelGains } from './levelGains'
+import { captureLevelGains, hasAmbiguousLegacySpellGains, isCompleteLevelGains, legacySafeSpellInstanceKeys, undoLevelGains } from './levelGains'
 
 const base = (spells: Character['spells']): Character => ({
   id: 'c1', name: 'Test', race: '', subrace: null, class: 'wizard', subclass: null,
@@ -20,6 +20,33 @@ const base = (spells: Character['spells']): Character => ({
 })
 
 describe('level gains spell identity', () => {
+  it('recognizes the full captured shape even when the HP delta is zero', () => {
+    const current = base([])
+    const gains = captureLevelGains(current, { ...current, maxHp: current.maxHp })
+    expect(gains.hp).toBe(0)
+    expect(isCompleteLevelGains(gains)).toBe(true)
+    expect(isCompleteLevelGains({})).toBe(false)
+    expect(isCompleteLevelGains({ hp: 4, abilities: {} })).toBe(false)
+    expect(isCompleteLevelGains({ ...gains, spells: ['shield'], spellGrants: [] })).toBe(false)
+    expect(isCompleteLevelGains({ ...gains, needsReview: true })).toBe(false)
+  })
+
+  it('keeps both HP values and spell rows when incomplete history is treated as level-only', () => {
+    const current = base([
+      { id: 'manual-row', slug: 'shield', prepared: true },
+    ])
+    current.maxHp = 20
+    current.currentHp = 7
+    const partial = { abilities: { cha: 1 }, spells: ['shield'] }
+    expect(isCompleteLevelGains(partial)).toBe(false)
+    // The caller must skip undoLevelGains for partial records; applying an
+    // empty gain object is the level-only operation and proves it is inert.
+    expect(undoLevelGains(current, {})).toEqual({})
+    expect(current.maxHp).toBe(20)
+    expect(current.currentHp).toBe(7)
+    expect(current.spells).toHaveLength(1)
+  })
+
   it('captures and undoes only the granted source row', () => {
     const before = base([{ id: 'wizard-row', slug: 'shield', prepared: true,
       source: { classSlug: 'wizard', subclassSlug: null } }])

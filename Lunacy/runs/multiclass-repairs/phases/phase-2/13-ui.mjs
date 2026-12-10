@@ -2,8 +2,10 @@ import { chromium } from 'playwright'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { createServer } from 'vite'
 
-const BASE_URL = process.env.BASE_URL ?? 'http://127.0.0.1:5173'
+const DEV_PORT = Number(process.env.DEV_PORT ?? '5198')
+const BASE_URL = process.env.BASE_URL ?? `http://127.0.0.1:${DEV_PORT}`
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url))
 const base = JSON.parse(readFileSync(join(repo, '.agents/skills/verify/drivers/verify-dummy.json'), 'utf8')).character
 const results = []
@@ -89,7 +91,11 @@ async function levelDownFighter(page) {
   await page.getByRole('tab', { name: 'Character' }).click()
   await levelRow(page).getByRole('button', { name: '−' }).click()
   const review = page.getByRole('dialog').filter({ hasText: /Undo Fighter level 4/ }).last()
-  if (await review.count()) await review.getByRole('button', { name: 'Remove level', exact: true }).click()
+  await page.waitForTimeout(200)
+  if (await review.count()) {
+    throw new Error('complete level-gain history unexpectedly opened the legacy review dialog')
+  }
+  await page.getByText('Fighter 3', { exact: true }).first().waitFor()
   await page.waitForTimeout(400)
 }
 
@@ -233,10 +239,24 @@ async function runTwoSourceSpell() {
   }
 }
 
-const browser = await chromium.launch()
-await runLevel4Asi()
-await runLevel4Feat()
-await runTwoSourceSpell()
-await browser.close()
+let devServer
+let browser
+try {
+  if (!process.env.BASE_URL) {
+    devServer = await createServer({
+      root: repo,
+      server: { host: '127.0.0.1', port: DEV_PORT, strictPort: true },
+      logLevel: 'error',
+    })
+    await devServer.listen()
+  }
+  browser = await chromium.launch()
+  await runLevel4Asi()
+  await runLevel4Feat()
+  await runTwoSourceSpell()
+} finally {
+  if (browser) await browser.close()
+  if (devServer) await devServer.close()
+}
 console.log('STEP13_SUMMARY', JSON.stringify(results))
 process.exitCode = results.some(result => !result.ok) ? 1 : 0

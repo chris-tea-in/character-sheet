@@ -368,7 +368,7 @@ for both enablement and its single `onSave` call.
 
 ## INV-15 — Each acquired spell has its own identity and casting source
 
-Two classes can grant the same catalog spell. Persist a row ID for each grant and use that ID to prepare, roll, edit or remove it. Read eligibility and casting stats from its source. Keep manual and unresolved grants outside class limits. When legacy level history cannot identify which row to undo, ask the player to select it.
+Two classes can grant the same catalog spell. Persist a row ID for each grant and use that ID to prepare, roll, edit or remove it. Read eligibility and casting stats from its source. Keep manual and unresolved grants outside class limits. When level history is incomplete, preserve all stored grants by default. The player may select individual grants for manual removal.
 
 Regression cases and their individual repair plans are in `Lunacy/runs/multiclass-repairs/phases/phase-2/11-report.md` and `14-plan.md`. Trace row keys with `rg -n 'spellInstanceKey|spellGrantKey|spellGrants' src`. Verify that undoing one grant preserves the other through reload, including reversed class order.
 

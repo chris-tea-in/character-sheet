@@ -5,6 +5,23 @@ function added(after: string[] = [], before: string[] = []) {
   return after.filter(value => !before.includes(value))
 }
 
+/**
+ * A gain record is complete only when it has every field emitted by
+ * captureLevelGains. Check property presence rather than truthiness: an
+ * explicit zero HP delta is a valid captured result, while old `{}` and
+ * hand-edited/partial records must never trigger automatic undo.
+ */
+export function isCompleteLevelGains(gains: LevelGains | undefined): gains is LevelGains {
+  if (!gains || gains.needsReview) return false
+  return Number.isFinite(gains.hp)
+    && gains.abilities !== undefined
+    && gains.features !== undefined
+    && Array.isArray(gains.spells)
+    && Array.isArray(gains.spellGrants)
+    && gains.spellGrants.length === gains.spells.length
+    && Array.isArray(gains.feats)
+}
+
 export function captureLevelGains(c: Character, changes: Partial<NewCharacter>): LevelGains {
   const abilities: LevelGains['abilities'] = {}
   for (const key of Object.keys(c.abilities) as AbilityName[]) {
