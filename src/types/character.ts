@@ -6,6 +6,21 @@ export interface ClassEntry {
   classSlug: string
   subclassSlug: string | null
   level: number
+  levelGains?: Record<number, LevelGains>
+}
+
+export interface LevelGains {
+  hp?: number
+  abilities?: Partial<Abilities>
+  spells?: string[]
+  /** Exact spell rows granted at this level; `spells` remains for old saves. */
+  spellGrants?: CharacterSpell[]
+  feats?: string[]
+  features?: Record<string, string[]>
+  skills?: SkillName[]
+  tools?: string[]
+  subclass?: string
+  needsReview?: boolean
 }
 
 export type SkillName =
@@ -50,8 +65,17 @@ export interface EquipmentItem {
 }
 
 export interface CharacterSpell {
+  /** Stable identity for one row, even when the slug is shared by two sources. */
+  id?: string
   slug: string
   prepared: boolean
+  /**
+   * The class (and, when relevant, subclass) that granted this spell.  This is
+   * optional for compatibility with characters saved before per-spell
+   * provenance existed; the sheet resolves an unassigned legacy spell and asks
+   * the player to choose when more than one caster can provide it.
+   */
+  source?: SpellSource
   // Player-entered damage (the spell catalog carries none) so the Dmg button can
   // roll it. `damageDice` is the dice at the spell's own level (e.g. "8d6");
   // `damagePerLevel` adds dice per slot level above base for upcasting (leveled
@@ -59,6 +83,12 @@ export interface CharacterSpell {
   damageDice?: string
   damageType?: string
   damagePerLevel?: string
+}
+
+/** A stable, persisted identity for one class spellcasting source. */
+export interface SpellSource {
+  classSlug: string
+  subclassSlug?: string | null
 }
 
 // A player-authored modifier added to a stat's breakdown via the Modifier Ledger.
@@ -169,6 +199,10 @@ export interface Character {
   ledgerOverrides: LedgerOverrides
 
   spells: CharacterSpell[]
+  // Numeric keys are active pool counters. The spellcasting reconciler may
+  // also persist its private __poolHistory metadata in this JSON object so a
+  // temporary class/profile change cannot refund spent slots; renderers ignore
+  // that non-numeric property and recovery clears it with the rest of usage.
   spellSlotsUsed: Partial<Record<number, number>>
 
   personalityTraits: string

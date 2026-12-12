@@ -1,8 +1,15 @@
 import { abilityModifier, proficiencyBonus, SKILL_ABILITY_MAP, SKILL_DISPLAY_MAP, formatBonus } from './dice'
 import { ABILITY_FULL_TO_SHORT, getRacialBonuses, toSubraceSlug } from './racialBonuses'
 import { applicableGroups } from './classFeatures'
-import type { Character, AbilityName, Abilities, SkillName, SkillProficiency, EquipmentItem, LedgerOverrides } from '../types/character'
+import type { Character, AbilityName, Abilities, SkillName, SkillProficiency, EquipmentItem, LedgerOverrides, SpellSource, ClassEntry } from '../types/character'
 import type { ArmorItem, WeaponItem, ClassData, FeatData, Race, WondrousItem, ItemEffect, ClassFeatureData, ClassFeatureEffects, FeatureEffect, RaceEffect } from '../types/data'
+import type { SubclassData } from '../types/data'
+import {
+  getSpellcastingInfoForClassEntry,
+  resolveCastingAbility,
+  spellSourceForClassEntry,
+  spellSourceKey,
+} from './spellcasting'
 
 /** The weapon-conditional fighting-style effects (Archery to-hit, Dueling damage). */
 export type FeatureWeaponEffect = Extract<FeatureEffect, { type: 'weapon_attack' } | { type: 'weapon_damage' }>
@@ -130,6 +137,27 @@ export interface RollStats {
   attackRollState: RollMode | undefined
 }
 
+/**
+ * Spell attack/DC resolved for one originating class.  The top-level
+ * `spellAttackBonus`/`spellSaveDC` fields remain the default (first available
+ * source) for existing sheet surfaces; spell rows and combat use this map when
+ * a CharacterSpell carries explicit provenance.
+ */
+export interface SpellCastingStats {
+  key: string
+  source: SpellSource
+  label: string
+  spellListClass?: string
+  castingAbility?: AbilityName
+  castingAbilityMod: number
+  spellAttackBonus: number
+  spellSaveDC: number
+  breakdowns: {
+    spellAttack: ModifierSource[]
+    spellSaveDC: ModifierSource[]
+  }
+}
+
 export interface DerivedStats {
   effectiveAC: number | null
   adjustedMaxHp: number
@@ -156,6 +184,8 @@ export interface DerivedStats {
   passiveInvestigation: number
   spellAttackBonus: number
   spellSaveDC: number
+  /** Per-originating-class spell attack/DC (source key -> stats). */
+  spellcastingBySource: Record<string, SpellCastingStats>
   hasStealthDisadvantage: boolean
   hitDiceType: number
   // Half proficiency on ability checks that don't already use PB (Jack of All Trades /
@@ -567,13 +597,86 @@ function resolveArmor(item: EquipmentItem, rec: ArmorItem, armorByName: Map<stri
 
 // `weaponProficiencies` is the lowercased union across all the character's
 // classes (DerivedStats.weaponProficiencies)
+const SECONDARY_CLASS_PROFICIENCIES: Record<string, { armor: string[]; weapons: string[] }> = {
+  // 2014 PHB multiclass packages.  Artificer and Blood Hunter use their
+  // published multiclass packages in this project's class catalog.
+  artificer: { armor: ['light armor', 'medium armor', 'shields'], weapons: [] },
+  barbarian: { armor: ['shields'], weapons: ['simple weapons', 'martial weapons'] },
+  bard: { armor: ['light armor'], weapons: [] },
+  'blood-hunter': { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+  cleric: { armor: ['light armor', 'medium armor', 'shields'], weapons: [] },
+  druid: { armor: ['light armor', 'medium armor', 'shields'], weapons: [] },
+  fighter: { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+  monk: { armor: [], weapons: ['simple weapons', 'shortswords'] },
+  paladin: { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+  ranger: { armor: ['light armor', 'medium armor', 'shields'], weapons: ['simple weapons', 'martial weapons'] },
+  rogue: { armor: ['light armor'], weapons: [] },
+  sorcerer: { armor: [], weapons: [] },
+  warlock: { armor: ['light armor'], weapons: ['simple weapons'] },
+  wizard: { armor: [], weapons: [] },
+}
+
+function normalizeArmorProficiency(value: string): string {
+  // Druid's catalog entry includes the metal-armor rule in parentheses; it is
+  // a note, not a distinct armor kind.
+  return value.toLowerCase().replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim()
+}
+
+function normalizeWeaponName(value: string): string {
+  const words = value
+    .toLowerCase()
+    .replace(/[,.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .map(word => word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word)
+  const normalized = words.join(' ')
+  // The equipment catalog uses "Crossbow, light" while class lists use
+  // "light crossbows" (and likewise for hand crossbows).
+  if (normalized === 'crossbow light') return 'light crossbow'
+  if (normalized === 'crossbow hand') return 'hand crossbow'
+  return normalized
+}
+
+function normalizeWeaponProficiency(value: string): string {
+  const normalized = normalizeWeaponName(value)
+  if (normalized.includes('simple') && normalized.includes('weapon')) return 'simple weapons'
+  if (normalized.includes('martial') && normalized.includes('weapon')) return 'martial weapons'
+  if (normalized.includes('all') && normalized.includes('weapon')) return 'all weapons'
+  return normalized
+}
+
+export interface ClassProficiencyGrant {
+  armor: string[]
+  weapons: string[]
+}
+
+/** Return the full catalog package or the edition-rule secondary package. */
+export function getClassProficiencyGrant(classRecord: ClassData, isStartingClass: boolean): ClassProficiencyGrant {
+  if (isStartingClass) {
+    return {
+      armor: classRecord.armor_proficiencies.map(normalizeArmorProficiency),
+      weapons: classRecord.weapon_proficiencies.map(normalizeWeaponProficiency),
+    }
+  }
+  const secondary = SECONDARY_CLASS_PROFICIENCIES[classRecord.slug]
+  if (secondary) return { armor: [...secondary.armor], weapons: [...secondary.weapons] }
+  // Preserve authored grants for an unlisted homebrew class instead of silently
+  // removing them when it is entered as a secondary class.
+  return {
+    armor: classRecord.armor_proficiencies.map(normalizeArmorProficiency),
+    weapons: classRecord.weapon_proficiencies.map(normalizeWeaponProficiency),
+  }
+}
+
 function isWeaponProficient(weapon: WeaponItem, weaponProficiencies: string[]): boolean {
-  const profs = weaponProficiencies
+  const profs = new Set(weaponProficiencies.map(normalizeWeaponProficiency))
   const wtype = weapon.weapon_type.toLowerCase()
-  if (wtype.includes('simple') && profs.some(p => p === 'simple weapons')) return true
-  if (wtype.includes('martial') && (profs.includes('martial weapons') || profs.includes('all weapons'))) return true
-  if (profs.includes(weapon.name.toLowerCase())) return true
-  return false
+  if (profs.has('all weapons')) return true
+  if (wtype.includes('simple') && profs.has('simple weapons')) return true
+  if (wtype.includes('martial') && profs.has('martial weapons')) return true
+  return profs.has(normalizeWeaponName(weapon.name))
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
@@ -1106,6 +1209,9 @@ function computeRaceEffects(race: Race | null | undefined, subraceSlug?: string 
 export interface DeriveContext {
   // All class records, ordered to match character.classes; [0] = primary
   classes?: (ClassData | null)[] | null
+  // Selected subclass records, keyed `${classSlug}:${subclassSlug}`.  Needed
+  // to resolve Eldritch Knight / Arcane Trickster / Profane Soul spell sources.
+  subclasses?: Record<string, SubclassData> | null
   race?: Race | null
   catalog?: { weapons?: WeaponItem[]; armor?: ArmorItem[]; wondrous_items?: WondrousItem[] } | null
   featData?: Record<string, FeatData> | null
@@ -1580,6 +1686,78 @@ export function deriveCharacterStats(
   // RAW: a creature uses exactly ONE base AC formula (worn armor, an item set-base, or
   // Unarmored Defense), then adds shield + protection + fighting-style bonuses. Each
   // contributor is recorded as a ModifierSource and the list sums to effectiveAC.
+  // Per-originating-class profiles. Existing top-level spell fields above are
+  // retained as the compatibility/default profile; this map is what selected
+  // CharacterSpell entries use for attacks, DCs, and ledger rows.
+  const characterEntries: ClassEntry[] = character.classes?.length
+    ? character.classes
+    : (character.class ? [{ classSlug: character.class, subclassSlug: character.subclass, level: character.level }] : [])
+  const classDataBySlug: Record<string, ClassData> = {}
+  for (const [index, rec] of (ctx.classes ?? []).entries()) {
+    if (!rec) continue
+    // A few focused callers construct minimal ClassData test doubles without
+    // the catalog slug; the character entry still identifies that record.
+    classDataBySlug[rec.slug || characterEntries[index]?.classSlug || ''] = rec
+  }
+  const spellcastingBySourceRaw: Record<string, SpellCastingStats> = {}
+  const sourceManualBonus = character.spellBonusModifier ?? 0
+  for (const entry of characterEntries) {
+    const cls = classDataBySlug[entry.classSlug]
+    // Focused callers (and legacy saved sheets rendered before the catalog
+    // finished loading) can provide a class entry before its catalog record.
+    // The legacy single-profile path already treats that as no spellcasting;
+    // keep the provenance pass equally tolerant instead of calling the
+    // resolver with undefined data.
+    if (!cls) continue
+    const subclass = entry.subclassSlug
+      ? ctx.subclasses?.[`${entry.classSlug}:${entry.subclassSlug}`]
+      : undefined
+    const info = getSpellcastingInfoForClassEntry(entry, classDataBySlug, ctx.subclasses ?? {})
+    if (info.casterKind === 'none') continue
+    const spellAbilKey = resolveCastingAbility(info.castingAbility, effectiveAbilities)
+    if (!spellAbilKey) continue
+    const spellAbilMod = abilityModifier(effectiveAbilities[spellAbilKey])
+    const sourceAttack = spellAbilMod + pb + itemEffects.spellAttack + sourceManualBonus
+    const sourceDC = 8 + spellAbilMod + pb + itemEffects.spellSaveDC + sourceManualBonus
+    const source = spellSourceForClassEntry(entry)
+    const key = spellSourceKey(source)
+    if (spellcastingBySourceRaw[key]) continue
+    const abilAbbr = ABILITY_ABBR[spellAbilKey]
+    const attackRows: ModifierSource[] = [
+      { id: `abilityMod:${spellAbilKey}:spellAttack`, label: `${abilAbbr} modifier`, amount: spellAbilMod, kind: 'abilityMod', removable: false },
+      { id: 'proficiency:level:spellAttack', label: 'Proficiency bonus', amount: pb, kind: 'proficiency', removable: false },
+      ...itemEffects.spellAttackSources.map(s => ({ id: `item:${slugifyName(s.name)}:spellAttack`, label: s.name, amount: s.amount, kind: 'item' as const, removable: true })),
+    ]
+    const dcRows: ModifierSource[] = [
+      { id: 'base:dc:spellSaveDC', label: 'Base DC', amount: 8, kind: 'base', removable: false },
+      { id: `abilityMod:${spellAbilKey}:spellSaveDC`, label: `${abilAbbr} modifier`, amount: spellAbilMod, kind: 'abilityMod', removable: false },
+      { id: 'proficiency:level:spellSaveDC', label: 'Proficiency bonus', amount: pb, kind: 'proficiency', removable: false },
+      ...itemEffects.spellSaveDCSources.map(s => ({ id: `item:${slugifyName(s.name)}:spellSaveDC`, label: s.name, amount: s.amount, kind: 'item' as const, removable: true })),
+    ]
+    if (sourceManualBonus) {
+      attackRows.push({ id: 'manual:base:spellAttack', label: 'Manual focus override', amount: sourceManualBonus, kind: 'manual', removable: true })
+      dcRows.push({ id: 'manual:base:spellSaveDC', label: 'Manual focus override', amount: sourceManualBonus, kind: 'manual', removable: true })
+    }
+    spellcastingBySourceRaw[key] = {
+      key,
+      source,
+      label: `${cls.name}${subclass?.name ? ` (${subclass.name})` : ''}`,
+      spellListClass: info.spellListClass,
+      castingAbility: spellAbilKey,
+      castingAbilityMod: spellAbilMod,
+      spellAttackBonus: sourceAttack,
+      spellSaveDC: sourceDC,
+      breakdowns: { spellAttack: attackRows, spellSaveDC: dcRows },
+    }
+  }
+  const defaultSource = Object.values(spellcastingBySourceRaw)[0]
+  if (defaultSource) {
+    spellAttackBonus = defaultSource.spellAttackBonus
+    spellSaveDC = defaultSource.spellSaveDC
+    spellAttackBreakdown.splice(0, spellAttackBreakdown.length, ...defaultSource.breakdowns.spellAttack)
+    spellSaveDCBreakdown.splice(0, spellSaveDCBreakdown.length, ...defaultSource.breakdowns.spellSaveDC)
+  }
+
   let hasStealthDisadvantage = false
   let hasBodyArmor = false
   const acSources: ModifierSource[] = []
@@ -1746,20 +1924,29 @@ export function deriveCharacterStats(
   const hitDiceType = classData ? parseInt(classData.hit_die.replace('d', ''), 10) : 8
 
   // ── Weapon / armor proficiencies (union: classes + racial + feature + feat grants) ──
+  // Class records preserve their character.classes[] order: the first class
+  // receives its complete catalog package, while each later class receives the
+  // edition's secondary-class package.  All other grant channels remain unions
+  // on top of that result (racial, feat, subclass/feature, and manual flags).
+  const proficiencyRecords = ctx.classes ?? (classData ? [classData] : [])
+  const classProficiencies = proficiencyRecords.flatMap((record, index) => {
+    if (!record) return []
+    return [getClassProficiencyGrant(record, index === 0)]
+  })
   const weaponProficiencies = [
     ...new Set([
-      ...classRecords.flatMap(c => c.weapon_proficiencies.map(p => p.toLowerCase())),
-      ...raceEffects.weaponProficiencies,
-      ...featureFx.weaponProf,
-      ...featWeaponProf,
+      ...classProficiencies.flatMap(p => p.weapons),
+      ...raceEffects.weaponProficiencies.map(normalizeWeaponProficiency),
+      ...featureFx.weaponProf.map(normalizeWeaponProficiency),
+      ...featWeaponProf.map(normalizeWeaponProficiency),
     ]),
   ]
   const armorProficiencies = [
     ...new Set([
-      ...classRecords.flatMap(c => c.armor_proficiencies.map(p => p.toLowerCase())),
-      ...raceEffects.armorProficiencies,
-      ...featureFx.armorProf,
-      ...featArmorProf,
+      ...classProficiencies.flatMap(p => p.armor),
+      ...raceEffects.armorProficiencies.map(normalizeArmorProficiency),
+      ...featureFx.armorProf.map(normalizeArmorProficiency),
+      ...featArmorProf.map(normalizeArmorProficiency),
     ]),
   ]
 
@@ -1941,6 +2128,17 @@ export function deriveCharacterStats(
   const maxHpL = applyLedger('maxHp', maxHpBreakdown, lo)
   const spellAtkL = applyLedger('spellAttack', spellAttackBreakdown, lo)
   const spellDcL = applyLedger('spellSaveDC', spellSaveDCBreakdown, lo)
+  const spellcastingBySource: Record<string, SpellCastingStats> = {}
+  for (const [key, source] of Object.entries(spellcastingBySourceRaw)) {
+    const attack = applyLedger('spellAttack', source.breakdowns.spellAttack, lo)
+    const dc = applyLedger('spellSaveDC', source.breakdowns.spellSaveDC, lo)
+    spellcastingBySource[key] = {
+      ...source,
+      spellAttackBonus: attack.effective,
+      spellSaveDC: dc.effective,
+      breakdowns: { spellAttack: attack.rows, spellSaveDC: dc.rows },
+    }
+  }
   const saveBreakdownsFinal = {} as Record<AbilityName, ModifierSource[]>
   const saveModifiersFinal = {} as Record<AbilityName, number>
   for (const ab of ALL_ABILITIES) {
@@ -1974,6 +2172,7 @@ export function deriveCharacterStats(
     passiveInvestigation: passiveInvestigationFinal,
     spellAttackBonus: spellAtkL.effective,
     spellSaveDC: spellDcL.effective,
+    spellcastingBySource,
     hasStealthDisadvantage,
     hitDiceType,
     abilityCheckBonuses: halfProfByAbility,

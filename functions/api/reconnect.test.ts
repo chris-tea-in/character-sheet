@@ -30,7 +30,7 @@ describe('GET /api/reconnect', () => {
 
   it('redirects a verified local identity to the same-origin return route without caching', async () => {
     const response = await onRequestGet({
-      request: new Request(`${requestUrl}?returnTo=%2Fcharacter%2Fabc%3Ftab%3Dspells%23slots`),
+      request: new Request('http://localhost:8788/api/reconnect?returnTo=%2Fcharacter%2Fabc%3Ftab%3Dspells%23slots'),
       env: { DEV_EMAIL: 'friend@example.test' },
     } as never)
 

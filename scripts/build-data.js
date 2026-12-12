@@ -9,6 +9,27 @@ if (existsSync(wasmSrc)) {
   copyFileSync(wasmSrc, wasmDst)
 }
 
+if (process.env.PUBLIC_BUILD_MODE === '1') {
+  const publicCatalogs = [
+    'backgrounds', 'class-abilities', 'class-feature-effects', 'class-features',
+    'classes', 'equipment', 'feats', 'feature-categories', 'feature-descriptions',
+    'races', 'rules', 'spells', 'subclasses',
+  ]
+  mkdirSync('public/data', { recursive: true })
+  const expectedFiles = new Set(publicCatalogs.map(name => name + '.json'))
+  for (const entry of readdirSync('public/data', { withFileTypes: true })) {
+    if (!entry.isFile() || !expectedFiles.has(entry.name)) {
+      throw new Error('Unexpected file in public/data: ' + entry.name)
+    }
+  }
+  for (const catalog of publicCatalogs) {
+    const empty = catalog === 'class-abilities' ? [] : {}
+    writeFileSync(join('public/data', catalog + '.json'), JSON.stringify(empty) + '\n')
+  }
+  console.log('Built minimal public catalog')
+  process.exit(0)
+}
+
 const errors = []
 const warnings = []
 

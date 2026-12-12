@@ -20,13 +20,14 @@ import {
   isEquipmentComplete,
   isLevelAsiComplete,
 } from '@/lib/characterSetup'
-import { getSpellcastingInfo } from '@/lib/spellcasting'
+import { getSpellcastingInfo, reconcileSpellSources } from '@/lib/spellcasting'
+import { spellGrantKey } from '@/lib/spellInstances'
 import { loadSetupData, loadFeatsData, loadSpellsData, loadEquipmentData } from '@/lib/data'
 import { useCharacterStore } from '@/store/characters'
 import type { SetupDraft } from '@/lib/characterSetup'
 import type { SetupData } from '@/lib/data'
 import type { FeatData } from '@/types/data'
-import type { Character, NewCharacter, ClassEntry } from '@/types/character'
+import type { Character, CharacterSpell, NewCharacter, ClassEntry } from '@/types/character'
 
 
 const SCREEN_TITLES = [
@@ -96,7 +97,10 @@ function validateScreen(
   if (screen === 3 && data && draft.classSlug) {
     const cls = data.classes[draft.classSlug]
     if (cls) {
-      const info = getSpellcastingInfo(cls, draft.level)
+      const subclass = draft.subclassSlug
+        ? data.subclasses[`${draft.classSlug}:${draft.subclassSlug}`]
+        : undefined
+      const info = getSpellcastingInfo(cls, draft.level, subclass)
       const errors: string[] = []
       if (info.cantripsKnown > draft.cantripSlugs.length) {
         errors.push(`Choose ${info.cantripsKnown - draft.cantripSlugs.length} more cantrip(s)`)
@@ -244,6 +248,20 @@ export default function CreateCharacterPage() {
         // Merge: use new data for identity/stats, preserve combat state,
         // equipment, and everything managed on the sheet (feats, AC, saves, notes)
         const mergedSpells = mergeSpells(existing.spells, newCharData.spells)
+        // The edit wizard can replace/remove class entries without going through
+        // CharacterPage.save().  Reconcile persisted spell provenance here as well,
+        // so a source that dropped below its subclass unlock (or was removed) is
+        // cleared before the record is written; the spell itself remains available
+        // for a surviving caster, item grant, or explicit homebrew choice.
+        const nextClasses = newCharData.classes.map(entry => {
+          const history = existing.classes.find(c => c.classSlug === entry.classSlug)?.levelGains
+          if (!history) return entry
+          return { ...entry, levelGains: Object.fromEntries(Object.entries(history)
+            .filter(([level]) => Number(level) <= entry.level)) }
+        })
+        const reconciledSpells = data
+          ? reconcileSpellSources(mergedSpells, nextClasses, data.classes, data.subclasses)
+          : mergedSpells
 
         // Wizard skills come back as 'proficient' — restore expertise where it existed
         const skillProficiencies = { ...newCharData.skillProficiencies }
@@ -266,7 +284,7 @@ export default function CreateCharacterPage() {
           subrace: newCharData.subrace,
           class: newCharData.class,
           subclass: newCharData.subclass,
-          classes: newCharData.classes,
+          classes: nextClasses,
           background: newCharData.background,
           level: newCharData.level,
           xp: existing.xp,
@@ -291,7 +309,7 @@ export default function CreateCharacterPage() {
           inspiration: existing.inspiration,
           skillProficiencies,
           savingThrowProficiencies: existing.savingThrowProficiencies,
-          spells: mergedSpells,
+          spells: reconciledSpells,
           spellSlotsUsed: existing.spellSlotsUsed,
           personalityTraits: newCharData.personalityTraits,
           ideals: newCharData.ideals,
@@ -557,15 +575,21 @@ export default function CreateCharacterPage() {
 // Merge existing spells with new ones: prefer existing (preserves prepared state),
 // add new slugs that aren't already present, remove slugs absent from newSpells.
 function mergeSpells(
-  existing: Array<{ slug: string; prepared: boolean }>,
-  incoming: Array<{ slug: string; prepared: boolean }>,
-): Array<{ slug: string; prepared: boolean }> {
+  existing: CharacterSpell[],
+  incoming: CharacterSpell[],
+): CharacterSpell[] {
   const normalize = (s: string) => s.replace(/^spell:/, '')
   const incomingKeys = new Set(incoming.map(s => normalize(s.slug)))
   // Keep existing spells that are still in the incoming list
   const kept = existing.filter(s => incomingKeys.has(normalize(s.slug)))
-  const existingKeys = new Set(kept.map(s => normalize(s.slug)))
-  // Add incoming spells that weren't already kept
-  const added = incoming.filter(s => !existingKeys.has(normalize(s.slug)))
+  const existingKeys = new Set(kept.map(spellGrantKey))
+  // Add incoming grants that weren't already kept. A shared slug with another
+  // source is a distinct row; a source-less legacy row remains distinct too.
+  const added = incoming.filter(s => {
+    const key = spellGrantKey(s)
+    if (existingKeys.has(key)) return false
+    existingKeys.add(key)
+    return true
+  })
   return [...kept, ...added]
 }

@@ -162,19 +162,78 @@ export function earnedAbilities(character: Character, abilities: ClassAbility[])
   return abilities.filter(a => owningClassLevel(character, a) >= a.level)
 }
 
+/**
+ * Keys in `featureResourcesUsed` are usage state, not derived stats.  A class
+ * level transition can make one of those resources temporarily unavailable
+ * (for example Ki at Monk 2, or a subclass ability after dropping below the
+ * subclass level).  Remove only counters whose resource is no longer earned;
+ * preserve counters for resources that remain earned, even when their maximum
+ * shrinks.  Keeping an over-cap spent value is important: restoring the lost
+ * level must not silently refund uses.
+ *
+ * Unknown keys are retained for forward compatibility with homebrew/older
+ * catalogs.  Keys known to the current catalogs are filtered against the
+ * post-transition eligibility set.
+ */
+export function reconcileFeatureResourceUsage(
+  before: Character,
+  after: Character,
+  classFeatures: ClassFeatureData | null | undefined,
+  classAbilities: ClassAbility[] | null | undefined,
+): Record<string, number> {
+  const knownResourceKeys = new Set<string>()
+  for (const group of Object.values(classFeatures ?? {})) {
+    if (group.resource) knownResourceKeys.add(group.key)
+  }
+  for (const ability of classAbilities ?? []) {
+    if (ability.resource) knownResourceKeys.add(ability.key)
+  }
+
+  // Compute both snapshots so the transition semantics remain explicit: only
+  // a resource that was known before and is absent after is removed.  The
+  // catalog-wide known-key fallback also cleans stale counters from records
+  // created before the current eligibility helpers existed.
+  const beforeEligible = new Set<string>()
+  for (const { group, classLevel } of applicableGroups(before, classFeatures)) {
+    if (group.resource && resourceCount(group, classLevel) > 0) beforeEligible.add(group.key)
+  }
+  for (const ability of earnedAbilities(before, classAbilities ?? [])) {
+    if (ability.resource) beforeEligible.add(ability.key)
+  }
+
+  const afterEligible = new Set<string>()
+  for (const { group, classLevel } of applicableGroups(after, classFeatures)) {
+    if (group.resource && resourceCount(group, classLevel) > 0) afterEligible.add(group.key)
+  }
+  for (const ability of earnedAbilities(after, classAbilities ?? [])) {
+    if (ability.resource) afterEligible.add(ability.key)
+  }
+
+  const next = { ...(before.featureResourcesUsed ?? {}) }
+  for (const key of knownResourceKeys) {
+    if ((beforeEligible.has(key) || key in next) && !afterEligible.has(key)) delete next[key]
+  }
+  return next
+}
+
 export function levelUpFeatureChoices(
   classFeatures: ClassFeatureData | null | undefined,
   classSlug: string,
   subclassSlug: string | null,
   oldClassLevel: number,
   newClassLevel: number,
+  oldSubclassSlug: string | null = subclassSlug,
+  existingChoices: Character['classFeatureChoices'] = {},
 ): LevelUpFeatureGroup[] {
   if (!classFeatures) return []
   const out: LevelUpFeatureGroup[] = []
   for (const group of Object.values(classFeatures)) {
     if (group.source.classSlug !== classSlug) continue
     if (group.source.subclassSlug && group.source.subclassSlug !== subclassSlug) continue
-    const delta = knownCount(group, newClassLevel) - knownCount(group, oldClassLevel)
+    // Newly acquired subclasses start with any choices already saved for them.
+    const hadGroup = !group.source.subclassSlug || group.source.subclassSlug === oldSubclassSlug
+    const oldCount = hadGroup ? knownCount(group, oldClassLevel) : (existingChoices[group.key]?.length ?? 0)
+    const delta = knownCount(group, newClassLevel) - oldCount
     if (delta > 0) out.push({ group, delta })
   }
   return out

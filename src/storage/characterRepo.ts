@@ -1,6 +1,7 @@
 import type { Database, SqlValue } from 'sql.js'
 import type { Character, CharacterSpell, ClassEntry, NewCharacter } from '../types/character'
 import { generateId } from '../lib/uuid'
+import { ensureSpellInstanceIds, spellInstanceKey } from '../lib/spellInstances'
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -98,19 +99,64 @@ function rowToCharacter(row: Row, spells: CharacterSpell[]): Character {
   }
 }
 
+/**
+ * Keep reads/writes usable while a caller is opening a database whose latest
+ * migration predates spell provenance. The app normally applies every
+ * migration before it reaches the repository, but import/upgrade tooling and
+ * old-device tests can legitimately hand us the v23 schema. In that case the
+ * legacy rows remain spell-compatible; they simply have no source columns yet.
+ */
+function hasSpellSourceColumns(db: Database): boolean {
+  const columns = query(db, 'PRAGMA table_info(character_spells)')
+  const names = new Set(columns.map(column => String(column['name'] ?? '')))
+  return names.has('source_class_slug') && names.has('source_subclass_slug')
+}
+
+function hasSpellInstanceColumn(db: Database): boolean {
+  const columns = query(db, 'PRAGMA table_info(character_spells)')
+  return columns.some(column => String(column['name'] ?? '') === 'spell_instance_id')
+}
+
 function loadSpellsFor(db: Database, characterIds: string[]): Map<string, CharacterSpell[]> {
   const map = new Map<string, CharacterSpell[]>()
   if (!characterIds.length) return map
   const placeholders = characterIds.map(() => '?').join(',')
-  const rows = query(db,
-    `SELECT character_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level
-       FROM character_spells WHERE character_id IN (${placeholders})`,
+  const includeSource = hasSpellSourceColumns(db)
+  const includeInstance = hasSpellInstanceColumn(db)
+  const rows = query(db, includeInstance && includeSource
+    ? `SELECT character_id, spell_instance_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level,
+              source_class_slug, source_subclass_slug
+         FROM character_spells WHERE character_id IN (${placeholders})`
+    : includeInstance
+      ? `SELECT character_id, spell_instance_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level
+           FROM character_spells WHERE character_id IN (${placeholders})`
+      : includeSource
+        ? `SELECT character_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level,
+                source_class_slug, source_subclass_slug
+             FROM character_spells WHERE character_id IN (${placeholders})`
+        : `SELECT character_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level
+         FROM character_spells WHERE character_id IN (${placeholders})`,
     characterIds,
   )
   for (const row of rows) {
     const id = row['character_id'] as string
     if (!map.has(id)) map.set(id, [])
-    const spell: CharacterSpell = { slug: row['spell_slug'] as string, prepared: Boolean(row['prepared']) }
+    const spell: CharacterSpell = {
+      id: includeInstance && typeof row['spell_instance_id'] === 'string'
+        ? String(row['spell_instance_id'])
+        : undefined,
+      slug: row['spell_slug'] as string,
+      prepared: Boolean(row['prepared']),
+    }
+    if (!spell.id) spell.id = spellInstanceKey(spell, map.get(id)!.length)
+    if (includeSource && row['source_class_slug'] != null && String(row['source_class_slug']).trim()) {
+      spell.source = {
+        classSlug: String(row['source_class_slug']),
+        subclassSlug: row['source_subclass_slug'] != null
+          ? String(row['source_subclass_slug'])
+          : null,
+      }
+    }
     if (row['damage_dice'] != null) spell.damageDice = row['damage_dice'] as string
     if (row['damage_type'] != null) spell.damageType = row['damage_type'] as string
     if (row['damage_per_level'] != null) spell.damagePerLevel = row['damage_per_level'] as string
@@ -121,16 +167,56 @@ function loadSpellsFor(db: Database, characterIds: string[]): Map<string, Charac
 
 function syncSpells(db: Database, characterId: string, spells: CharacterSpell[]) {
   db.run('DELETE FROM character_spells WHERE character_id = ?', [characterId])
-  for (const spell of spells) {
-    db.run(
-      `INSERT INTO character_spells
-         (character_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        characterId, spell.slug, spell.prepared ? 1 : 0,
-        spell.damageDice ?? null, spell.damageType ?? null, spell.damagePerLevel ?? null,
-      ],
-    )
+  const includeSource = hasSpellSourceColumns(db)
+  const includeInstance = hasSpellInstanceColumn(db)
+  for (const spell of ensureSpellInstanceIds(spells)) {
+    if (includeInstance && includeSource) {
+      db.run(
+        `INSERT INTO character_spells
+           (character_id, spell_instance_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level,
+            source_class_slug, source_subclass_slug)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          characterId, spell.id ?? spellInstanceKey(spell), spell.slug, spell.prepared ? 1 : 0,
+          spell.damageDice ?? null, spell.damageType ?? null, spell.damagePerLevel ?? null,
+          spell.source?.classSlug ?? null,
+          spell.source?.subclassSlug ?? null,
+        ],
+      )
+    } else if (includeInstance) {
+      db.run(
+        `INSERT INTO character_spells
+           (character_id, spell_instance_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          characterId, spell.id ?? spellInstanceKey(spell), spell.slug, spell.prepared ? 1 : 0,
+          spell.damageDice ?? null, spell.damageType ?? null, spell.damagePerLevel ?? null,
+        ],
+      )
+    } else if (includeSource) {
+      db.run(
+        `INSERT INTO character_spells
+           (character_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level,
+            source_class_slug, source_subclass_slug)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          characterId, spell.slug, spell.prepared ? 1 : 0,
+          spell.damageDice ?? null, spell.damageType ?? null, spell.damagePerLevel ?? null,
+          spell.source?.classSlug ?? null,
+          spell.source?.subclassSlug ?? null,
+        ],
+      )
+    } else {
+      db.run(
+        `INSERT INTO character_spells
+           (character_id, spell_slug, prepared, damage_dice, damage_type, damage_per_level)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          characterId, spell.slug, spell.prepared ? 1 : 0,
+          spell.damageDice ?? null, spell.damageType ?? null, spell.damagePerLevel ?? null,
+        ],
+      )
+    }
   }
 }
 
@@ -156,6 +242,8 @@ export function getCharacter(db: Database, id: string): Character | null {
 export function insertCharacter(db: Database, data: NewCharacter): Character {
   const now = Date.now()
   const id = generateId()
+  const spells = ensureSpellInstanceIds(data.spells)
+  const persisted = { ...data, spells }
   db.run('BEGIN')
   try {
     db.run(
@@ -175,59 +263,60 @@ export function insertCharacter(db: Database, data: NewCharacter): Character {
         ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
       )`,
       [
-        id, data.name, data.race ?? '', data.subrace ?? null, data.class ?? '', data.subclass ?? null, data.background ?? '',
-        data.level, data.xp ?? 0, data.progressionType ?? 'milestone', data.alignment ?? '',
-        JSON.stringify(data.languages ?? []), data.backstory ?? '',
-        JSON.stringify(data.abilities),
-        data.maxHp, data.currentHp ?? data.maxHp, data.tempHp ?? 0,
-        data.armorClass ?? 10, data.speed ?? 30, data.initiativeBonus ?? 0, data.spellBonusModifier ?? 0,
-        data.homebrewAllWeaponsProficient ? 1 : 0,
-        JSON.stringify(data.deathSaves ?? { successes: 0, failures: 0 }),
-        data.hitDiceUsed ?? 0, data.inspiration ? 1 : 0,
-        JSON.stringify(data.conditions ?? { active: [], exhaustion: 0 }),
-        JSON.stringify(data.skillProficiencies ?? {}),
-        JSON.stringify(data.savingThrowProficiencies ?? []),
-        JSON.stringify(data.spellSlotsUsed ?? {}),
-        data.personalityTraits ?? '', data.ideals ?? '', data.bonds ?? '', data.flaws ?? '', data.notes ?? '',
-        JSON.stringify(data.equipment ?? []),
-        JSON.stringify(data.currency ?? {}),
-        JSON.stringify(data.feats ?? []),
-        JSON.stringify(data.featChoices ?? {}),
-        JSON.stringify(data.toolProficiencies ?? []),
-        JSON.stringify(data.classFeatureChoices ?? {}),
-        JSON.stringify(data.featureResourcesUsed ?? {}),
-        JSON.stringify(data.customWeapons ?? []),
-        JSON.stringify(data.customArmor ?? []),
-        JSON.stringify(data.customFeats ?? []),
-        JSON.stringify(data.customItems ?? []),
-        JSON.stringify(data.customSpells ?? []),
-        JSON.stringify(data.customTools ?? []),
-        JSON.stringify(data.customRaces ?? []),
-        JSON.stringify(data.classes ?? []),
-        JSON.stringify(data.raceAsiChoices ?? []),
-        JSON.stringify(data.hitDiceUsedByClass ?? {}),
-        data.campaignId ?? null,
-        data.disguiseClass ? 1 : 0, data.disguiseAs ?? '',
+        id, persisted.name, persisted.race ?? '', persisted.subrace ?? null, persisted.class ?? '', persisted.subclass ?? null, persisted.background ?? '',
+        persisted.level, persisted.xp ?? 0, persisted.progressionType ?? 'milestone', persisted.alignment ?? '',
+        JSON.stringify(persisted.languages ?? []), persisted.backstory ?? '',
+        JSON.stringify(persisted.abilities),
+        persisted.maxHp, persisted.currentHp ?? persisted.maxHp, persisted.tempHp ?? 0,
+        persisted.armorClass ?? 10, persisted.speed ?? 30, persisted.initiativeBonus ?? 0, persisted.spellBonusModifier ?? 0,
+        persisted.homebrewAllWeaponsProficient ? 1 : 0,
+        JSON.stringify(persisted.deathSaves ?? { successes: 0, failures: 0 }),
+        persisted.hitDiceUsed ?? 0, persisted.inspiration ? 1 : 0,
+        JSON.stringify(persisted.conditions ?? { active: [], exhaustion: 0 }),
+        JSON.stringify(persisted.skillProficiencies ?? {}),
+        JSON.stringify(persisted.savingThrowProficiencies ?? []),
+        JSON.stringify(persisted.spellSlotsUsed ?? {}),
+        persisted.personalityTraits ?? '', persisted.ideals ?? '', persisted.bonds ?? '', persisted.flaws ?? '', persisted.notes ?? '',
+        JSON.stringify(persisted.equipment ?? []),
+        JSON.stringify(persisted.currency ?? {}),
+        JSON.stringify(persisted.feats ?? []),
+        JSON.stringify(persisted.featChoices ?? {}),
+        JSON.stringify(persisted.toolProficiencies ?? []),
+        JSON.stringify(persisted.classFeatureChoices ?? {}),
+        JSON.stringify(persisted.featureResourcesUsed ?? {}),
+        JSON.stringify(persisted.customWeapons ?? []),
+        JSON.stringify(persisted.customArmor ?? []),
+        JSON.stringify(persisted.customFeats ?? []),
+        JSON.stringify(persisted.customItems ?? []),
+        JSON.stringify(persisted.customSpells ?? []),
+        JSON.stringify(persisted.customTools ?? []),
+        JSON.stringify(persisted.customRaces ?? []),
+        JSON.stringify(persisted.classes ?? []),
+        JSON.stringify(persisted.raceAsiChoices ?? []),
+        JSON.stringify(persisted.hitDiceUsedByClass ?? {}),
+        persisted.campaignId ?? null,
+        persisted.disguiseClass ? 1 : 0, persisted.disguiseAs ?? '',
         1, // app-created characters are born normalized (base abilities stored)
         now, now,
-        JSON.stringify(data.ledgerOverrides ?? { disabled: [], overrides: {}, custom: {} }),
-        JSON.stringify(data.sheetPrivacy ?? {}),
-        JSON.stringify(data.legacyLanguages ?? []),
+        JSON.stringify(persisted.ledgerOverrides ?? { disabled: [], overrides: {}, custom: {} }),
+        JSON.stringify(persisted.sheetPrivacy ?? {}),
+        JSON.stringify(persisted.legacyLanguages ?? []),
       ],
     )
-    syncSpells(db, id, data.spells)
+    syncSpells(db, id, spells)
     db.run('COMMIT')
   } catch (err) {
     db.run('ROLLBACK')
     throw err
   }
-  return { ...data, id, createdAt: now, updatedAt: now }
+  return { ...persisted, id, createdAt: now, updatedAt: now }
 }
 
 export function updateCharacter(db: Database, id: string, changes: Partial<NewCharacter>): Character {
   const existing = getCharacter(db, id)
   if (!existing) throw new Error(`Character not found: ${id}`)
   const merged: Character = { ...existing, ...changes, id, createdAt: existing.createdAt, updatedAt: Date.now() }
+  if (changes.spells !== undefined) merged.spells = ensureSpellInstanceIds(merged.spells)
 
   // Keep class_slug/subclass/level synced with the classes array when it's populated
   const primaryClass = merged.classes?.[0]
@@ -407,7 +496,7 @@ export function upsertSyncedCharacter(db: Database, full: Character, lastSyncedU
         JSON.stringify(full.legacyLanguages ?? []),
       ],
     )
-    syncSpells(db, full.id, full.spells)
+    syncSpells(db, full.id, ensureSpellInstanceIds(full.spells))
     db.run('COMMIT')
   } catch (err) {
     db.run('ROLLBACK')

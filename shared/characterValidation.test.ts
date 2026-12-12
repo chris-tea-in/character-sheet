@@ -234,6 +234,29 @@ describe('validateCharacter — rejects', () => {
     c.spells = [{ slug: 'fireball', prepared: false }, { prepared: true }]
     expect(validateCharacter(c).ok).toBe(false)
   })
+
+  it('accepts one spell granted by two distinct source rows', () => {
+    const c = validBlob()
+    c.spells = [
+      { id: 'wizard-row', slug: 'shield', prepared: true, source: { classSlug: 'wizard', subclassSlug: null } },
+      { id: 'bard-row', slug: 'shield', prepared: false, source: { classSlug: 'bard', subclassSlug: null } },
+    ]
+    expect(validateCharacter(c)).toEqual({ ok: true })
+  })
+
+  it('rejects duplicate spell instance ids and duplicate grant sources', () => {
+    const c = validBlob()
+    c.spells = [
+      { id: 'same', slug: 'shield', prepared: true, source: { classSlug: 'wizard', subclassSlug: null } },
+      { id: 'same', slug: 'magic-missile', prepared: false, source: { classSlug: 'wizard', subclassSlug: null } },
+    ]
+    expect(validateCharacter(c).ok).toBe(false)
+    c.spells = [
+      { id: 'one', slug: 'shield', prepared: true, source: { classSlug: 'wizard', subclassSlug: null } },
+      { id: 'two', slug: 'shield', prepared: false, source: { classSlug: 'wizard', subclassSlug: null } },
+    ]
+    expect(validateCharacter(c).ok).toBe(false)
+  })
 })
 
 

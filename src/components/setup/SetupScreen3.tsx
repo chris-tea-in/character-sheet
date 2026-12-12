@@ -79,7 +79,10 @@ export function SetupScreen3({ draft, data, errors, onChange }: Props) {
   const allTools = [...new Set([...clsTools, ...bgTools])]
 
   // Spellcasting
-  const spellInfo = cls ? getSpellcastingInfo(cls, draft.level) : null
+  const subclass = draft.subclassSlug
+    ? data.subclasses[`${draft.classSlug}:${draft.subclassSlug}`]
+    : undefined
+  const spellInfo = cls ? getSpellcastingInfo(cls, draft.level, subclass) : null
   const isCaster = !!spellInfo && spellInfo.profile.kind !== 'none'
   const isKnown = spellInfo?.casterKind === 'known' || spellInfo?.casterKind === 'pact'
   const isPrepared = spellInfo?.casterKind === 'prepared'

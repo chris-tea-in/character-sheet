@@ -9,6 +9,8 @@ import {
   upsertSyncedCharacter,
 } from './characterRepo'
 import { defaultCharacter } from '../types/character'
+import { buildLevelUpSpells } from '../lib/levelUpSpells'
+import type { ClassData } from '../types/data'
 import type { Character, NewCharacter } from '../types/character'
 
 // Boots a real sql.js database with every migration applied. This is the only
@@ -31,6 +33,21 @@ beforeAll(async () => {
 })
 
 describe('characterRepo round-trip', () => {
+  it('saves a new multiclass level when a spell selection is repeated', () => {
+    const db = freshDb()
+    try {
+      const fighter = { classSlug: 'fighter', subclassSlug: null, level: 5 }
+      const warlock = { classSlug: 'warlock', subclassSlug: 'hexblade', level: 1 }
+      const c = insertCharacter(db, { ...defaultCharacter('Multiclass'), class: 'fighter', level: 5, classes: [fighter] })
+      const cls = { slug: 'warlock', levels: {}, spellcasting: { ability: 'charisma' } } as unknown as ClassData
+      const spells = buildLevelUpSpells(cls, 1, ['light', 'light'], ['shield', 'shield'])
+      updateCharacter(db, c.id, { level: 6, maxHp: 40, classes: [fighter, warlock], spells })
+      expect(getCharacter(db, c.id)).toMatchObject({
+        level: 6, maxHp: 40, class: 'fighter', classes: [fighter, warlock],
+        spells: [{ slug: 'light' }, { slug: 'shield' }],
+      })
+    } finally { db.close() }
+  })
   it('preserves learned and unresolved legacy languages across every write path (BUG-109)', () => {
     const db = freshDb()
     const inserted = insertCharacter(db, {
@@ -54,6 +71,28 @@ describe('characterRepo round-trip', () => {
     const migrated = getCharacter(db, 'old')!
     expect(migrated.languages).toEqual([])
     expect(migrated.legacyLanguages).toEqual(['Common', 'Dwarvish', 'Draconic'])
+    db.close()
+  })
+
+  it('keeps pre-provenance spell rows readable, then persists a source after migration 24', () => {
+    const db = new SQL.Database()
+    for (const migration of migrations.filter(m => m.version < 24)) migration.up(db)
+    db.run(`INSERT INTO characters (id, name, created_at, updated_at)
+      VALUES ('old-spell-source', 'Old caster', 1, 1)`)
+    db.run(`INSERT INTO character_spells (character_id, spell_slug, prepared)
+      VALUES ('old-spell-source', 'shield', 0)`)
+
+    expect(getCharacter(db, 'old-spell-source')!.spells).toEqual([
+      expect.objectContaining({ slug: 'shield', prepared: false }),
+    ])
+
+    migrations.find(m => m.version === 24)!.up(db)
+    const updated = updateCharacter(db, 'old-spell-source', {
+      spells: [{ slug: 'shield', prepared: false, source: { classSlug: 'wizard', subclassSlug: null } }],
+    })
+    expect(updated.spells[0].source).toEqual({ classSlug: 'wizard', subclassSlug: null })
+    expect(getCharacter(db, 'old-spell-source')!.spells[0].source)
+      .toEqual({ classSlug: 'wizard', subclassSlug: null })
     db.close()
   })
   it('insertCharacter → getCharacter preserves homebrewAllWeaponsProficient', () => {
@@ -102,6 +141,68 @@ describe('characterRepo round-trip', () => {
     expect(bolt.damagePerLevel).toBeUndefined()
     expect(ball).toMatchObject({ damageDice: '8d6', damageType: 'fire', damagePerLevel: '1d6' })
     expect(hand.damageDice).toBeUndefined()
+  })
+
+  it('round-trips the originating class/subclass for each spell', () => {
+    const db = freshDb()
+    const inserted = insertCharacter(db, {
+      ...defaultCharacter('Provenance'),
+      spells: [
+        { slug: 'fireball', prepared: true, source: { classSlug: 'wizard', subclassSlug: null } },
+        { slug: 'bless', prepared: true, source: { classSlug: 'cleric', subclassSlug: null } },
+        { slug: 'shield', prepared: false }, // legacy/ambiguous remains source-less
+      ],
+    })
+
+    const read = getCharacter(db, inserted.id)!
+    expect(read.spells).toHaveLength(3)
+    expect(read.spells).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug: 'fireball', prepared: true, source: { classSlug: 'wizard', subclassSlug: null } }),
+      expect.objectContaining({ slug: 'bless', prepared: true, source: { classSlug: 'cleric', subclassSlug: null } }),
+      expect.objectContaining({ slug: 'shield', prepared: false }),
+    ]))
+
+    const updated = updateCharacter(db, inserted.id, {
+      spells: read.spells.map(spell => spell.slug === 'shield'
+        ? { ...spell, source: { classSlug: 'wizard', subclassSlug: null } }
+        : spell),
+    })
+    expect(updated.spells.find(spell => spell.slug === 'shield')?.source)
+      .toEqual({ classSlug: 'wizard', subclassSlug: null })
+    expect(getCharacter(db, inserted.id)!.spells.find(spell => spell.slug === 'shield')?.source)
+      .toEqual({ classSlug: 'wizard', subclassSlug: null })
+  })
+
+  it('round-trips two same-slug grants and keeps each row addressable', () => {
+    const db = freshDb()
+    const inserted = insertCharacter(db, {
+      ...defaultCharacter('Dual grant'),
+      spells: [
+        { id: 'wizard-shield', slug: 'shield', prepared: true, source: { classSlug: 'wizard', subclassSlug: null } },
+        { id: 'bard-shield', slug: 'shield', prepared: false, source: { classSlug: 'bard', subclassSlug: null } },
+      ],
+    })
+    const read = getCharacter(db, inserted.id)!
+    expect(read.spells.map(spell => spell.id)).toEqual(['wizard-shield', 'bard-shield'])
+    const edited = updateCharacter(db, inserted.id, {
+      spells: read.spells.filter(spell => spell.id !== 'bard-shield'),
+    })
+    expect(edited.spells).toHaveLength(1)
+    expect(getCharacter(db, inserted.id)!.spells[0]).toMatchObject({ id: 'wizard-shield', slug: 'shield' })
+    db.close()
+  })
+
+  it('migration 25 backfills a stable id for old spell rows', () => {
+    const db = new SQL.Database()
+    for (const migration of migrations.filter(m => m.version < 25)) migration.up(db)
+    db.run(`INSERT INTO characters (id, name, created_at, updated_at)
+      VALUES ('old-row', 'Old row', 1, 1)`)
+    db.run(`INSERT INTO character_spells (character_id, spell_slug, prepared)
+      VALUES ('old-row', 'shield', 0)`)
+    migrations.find(m => m.version === 25)!.up(db)
+    const read = getCharacter(db, 'old-row')!
+    expect(read.spells[0]).toMatchObject({ id: 'shield', slug: 'shield', prepared: false })
+    db.close()
   })
 
   it('upsertSyncedCharacter mirrors the flag from a remote snapshot', () => {
@@ -173,7 +274,12 @@ function fullCharacter(): NewCharacter {
       custom: { speed: [{ id: 'custom:1', label: 'Mount', amount: 10 }] },
       customAdvDis: [{ id: 'g1', label: 'Blessed', target: 'save', ability: 'dex', mode: 'adv' }],
     },
-    spells: [{ slug: 'fireball', prepared: true, damageDice: '8d6', damageType: 'fire', damagePerLevel: '1d6' }],
+    spells: [{
+      id: 'parity-fireball',
+      slug: 'fireball', prepared: true,
+      source: { classSlug: 'wizard', subclassSlug: 'evocation' },
+      damageDice: '8d6', damageType: 'fire', damagePerLevel: '1d6',
+    }],
     spellSlotsUsed: { 1: 2, 3: 1 },
     personalityTraits: 'Endlessly curious.',
     ideals: 'Knowledge above all.',

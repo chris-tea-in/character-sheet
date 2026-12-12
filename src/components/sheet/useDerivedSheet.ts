@@ -1,8 +1,8 @@
 import { useMemo } from 'react'
 import { deriveCharacterStats } from '@/lib/characterStats'
 import { mergeCustomEquipment, mergeCustomFeats, resolveRace } from '@/lib/customContent'
-import { computeMulticlassSlots, getSpellcastingInfo } from '@/lib/spellcasting'
-import type { CasterKind } from '@/lib/spellcasting'
+import { getSpellSlotProfile, getSpellcastingInfoForClassEntry } from '@/lib/spellcasting'
+import type { CasterKind, SpellcastingProfile } from '@/lib/spellcasting'
 import { parseHitDie, slugToTitle, backgroundGrantedSkills } from '@/lib/characterSetup'
 import type { SetupData } from '@/lib/data'
 import type { ClassData, EquipmentData, FeatData } from '@/types/data'
@@ -20,7 +20,7 @@ export interface DerivedSheet {
   derived: ReturnType<typeof deriveCharacterStats>
   backgroundSkills: SkillName[]
   primaryClassLevel: number
-  multiclassSlotProfile: ReturnType<typeof computeMulticlassSlots> | null
+  multiclassSlotProfile: SpellcastingProfile | null
   multiclassCasterKind: CasterKind | undefined
   classHitDice:
     | { classSlug: string; className: string; hitDie: number; level: number }[]
@@ -60,6 +60,7 @@ export function useDerivedSheet(character: Character, data: SheetReferenceData):
   const derived = useMemo(
     () => deriveCharacterStats(character, {
       classes: classRecords, race: raceData, catalog: mergedCatalog, featData: mergedFeatData,
+      subclasses: setupData?.subclasses ?? null,
       classFeatures: setupData?.classFeatures ?? null,
       classFeatureEffects: setupData?.classFeatureEffects ?? null,
     }),
@@ -78,14 +79,13 @@ export function useDerivedSheet(character: Character, data: SheetReferenceData):
     : character.level
 
   const multiclassSlotProfile = character.classes?.length > 1 && setupData
-    ? computeMulticlassSlots(character.classes, setupData.classes)
+    ? getSpellSlotProfile(character.classes, setupData.classes, setupData.subclasses)
     : null
 
   const multiclassCasterKind = useMemo((): CasterKind | undefined => {
     if (!multiclassSlotProfile || !setupData || !character.classes?.length) return undefined
     for (const c of character.classes) {
-      const rec = setupData.classes[c.classSlug]
-      if (rec && getSpellcastingInfo(rec, c.level).casterKind === 'prepared') return 'prepared'
+      if (getSpellcastingInfoForClassEntry(c, setupData.classes, setupData.subclasses).casterKind === 'prepared') return 'prepared'
     }
     return undefined
   }, [multiclassSlotProfile, setupData, character.classes])

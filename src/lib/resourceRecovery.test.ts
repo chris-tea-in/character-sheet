@@ -67,4 +67,14 @@ describe('buildResourceRecoveryPatch', () => {
       spellSlotsUsed: {},
     })
   })
+
+  it('clears hidden spell-pool history during recovery', () => {
+    const character = {
+      ...defaultCharacter('Hidden pool history'),
+      spellSlotsUsed: { __poolHistory: { 'standard:1': 2 } },
+    }
+    expect(buildResourceRecoveryPatch(character, 'spell-slots')).toEqual({
+      spellSlotsUsed: {},
+    })
+  })
 })
