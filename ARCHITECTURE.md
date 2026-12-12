@@ -57,4 +57,4 @@ The local database remains usable offline. When sync is configured, local writes
 
 Browser storage favors privacy and offline capability, but users should export backups because browsers can clear local data. The optional sync layer adds conflict handling and server-side authorization complexity in exchange for campaign collaboration.
 
-The public repository contains application code and public documentation. It intentionally excludes reference-data sources, generated catalogs, credentials, deployment identifiers, internal plans, audits, and operational records.
+The public repository includes application code, contributor documentation, project instructions, and the Pages configuration. The build reads reference data from a separately provisioned local directory. Use `wrangler.example.toml` when configuring another deployment.
