@@ -47,7 +47,14 @@ export function WhatsNewModal() {
               )}
               <ul className="list-disc pl-5 space-y-1.5 text-sm text-muted-foreground">
                 {entry.changes.map((change, i) => (
-                  <li key={i}>{change}</li>
+                  typeof change === 'string' ? (
+                    <li key={i}>{change}</li>
+                  ) : (
+                    <li key={i} className="text-foreground marker:text-[var(--color-accent-gold)]">
+                      <strong className="font-semibold text-[var(--color-accent-gold)]">{change.highlight}</strong>
+                      {' '}{change.detail}
+                    </li>
+                  )
                 ))}
               </ul>
             </div>
