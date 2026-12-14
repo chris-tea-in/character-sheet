@@ -312,6 +312,16 @@ export function createCampaignItem(
   })
 }
 
+export function editCampaignItemDescription(
+  id: string, item: CampaignItem, description: string,
+): Promise<SyncResult<{ description: string; updatedAt: number }>> {
+  return request(`/api/campaigns/${encodeURIComponent(id)}/items`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ itemId: item.id, updatedAt: item.updatedAt, description }),
+  })
+}
+
 /** DM only: soft-delete a campaign item. */
 export function deleteCampaignItem(id: string, itemId: string): Promise<SyncResult<unknown>> {
   return request(

@@ -12,6 +12,7 @@ import { onRequestGet as listNotes, onRequestPost as postNote } from './api/camp
 import { onRequestPut as putNote, onRequestDelete as delNote } from './api/campaigns/[id]/notes/[noteId]'
 import { onRequestPost as postLocation } from './api/campaigns/[id]/locations'
 import { onRequestPost as postNpc } from './api/campaigns/[id]/npcs'
+import { onRequestGet as listItems, onRequestPost as postItem, onRequestPatch as editItem, onRequestDelete as deleteItem } from './api/campaigns/[id]/items'
 import { onRequestGet as listCompanions, onRequestPost as postCompanion } from './api/campaigns/[id]/companions'
 import { onRequestPut as putCompanion, onRequestDelete as delCompanion } from './api/campaigns/[id]/companions/[companionId]'
 import { defaultCompanion } from '../shared/companionValidation'
@@ -75,6 +76,54 @@ beforeEach(async () => {
     'campaign_companions']) {
     await env.DB.prepare(`DELETE FROM ${t}`).run()
   }
+})
+
+describe('Shared item descriptions', () => {
+  const dm = 'dm@example.com'
+  const player = 'player@example.com'
+  const data = { category: 'wondrous_item', name: 'Moonstone', rarity: 'Rare', attunement: true, charges: { max: 3 } }
+  let item: { id: string; updatedAt: number }
+
+  beforeEach(async () => {
+    await seedCampaign('a', dm, [player])
+    const res = await postItem(ctx(request('POST', { email: dm, body: { category: data.category, data } }), { id: 'a' }))
+    item = await res.json()
+  })
+
+  function edit(description: unknown, email = dm, id = 'a') {
+    const body = { itemId: item.id, updatedAt: item.updatedAt, description, name: 'Ignored' }
+    return editItem(ctx(request('PATCH', { email, body }), { id }))
+  }
+
+  async function read() {
+    const res = await listItems(ctx(request('GET', { email: player }), { id: 'a' }))
+    return (await res.json() as { items: unknown[] }).items
+  }
+
+  it('shares multiline text, rejects stale writes and allows clearing without replacing other fields', async () => {
+    const description = 'Glows at night.\nFades at dawn.'
+    const saved = await edit(description)
+    expect(saved.status).toBe(200)
+    expect((await edit('stale')).status).toBe(409)
+    const { updatedAt } = await saved.json() as { updatedAt: number }
+    expect(updatedAt).toBeGreaterThan(item.updatedAt)
+    item.updatedAt = updatedAt
+    expect(await read()).toEqual([expect.objectContaining({ ...item, data: { ...data, description } })])
+    expect((await edit('')).status).toBe(200)
+    expect(await read()).toEqual([expect.objectContaining({ data: { ...data, description: '' } })])
+  })
+
+  it('protects campaign boundaries, invalid edits and deleted rows', async () => {
+    await seedCampaign('b', dm, [])
+    expect((await edit('changed', player)).status).toBe(403)
+    expect((await edit('changed', dm, 'b')).status).toBe(404)
+    expect((await edit(42)).status).toBe(400)
+    expect((await edit('x'.repeat(8000))).status).toBe(400)
+    expect(await read()).toEqual([expect.objectContaining({ ...item, data })])
+    await deleteItem(ctx(request('DELETE', { email: dm, url: `http://localhost/api?itemId=${item.id}` }), { id: 'a' }))
+    expect((await edit('changed')).status).toBe(404)
+    expect(await read()).toEqual([])
+  })
 })
 
 function request(method: string, opts: { body?: unknown; email?: string; url?: string } = {}): Request {

@@ -10,7 +10,7 @@ import { useCampaignStore } from '@/store/campaigns'
 import {
   campaignRoster, campaignMembers, removeMember as apiRemoveMember,
   removeCampaignCharacter,
-  campaignItems, createCampaignItem, deleteCampaignItem,
+  campaignItems, createCampaignItem, deleteCampaignItem, editCampaignItemDescription,
 } from '@/lib/syncApi'
 import type { CampaignMember, RosterMember, CampaignItem } from '@/lib/syncApi'
 import { CustomItemDialog } from '@/components/sheet/CustomItemDialog'
@@ -135,7 +135,7 @@ export default function CampaignPage() {
           onRotate={() => rotateCampaignCode(campaign.id)}
           onDelete={() => setDeleteOpen(true)} />}
 
-        {isDm && <CampaignItemsSection campaignId={campaign.id} />}
+        {isDm && <CampaignItemsSection key={campaign.id} campaignId={campaign.id} />}
 
         {/* The current user's own characters in this campaign */}
         <section className="space-y-3">
@@ -502,6 +502,10 @@ function DmControls({
 
 function CampaignItemsSection({ campaignId }: { campaignId: string }) {
   const [items, setItems] = useState<CampaignItem[] | null>(null)
+  const [editing, setEditing] = useState<CampaignItem | null>(null)
+  const [description, setDescription] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
   const [dialogKind, setDialogKind] = useState<'weapon' | 'armor' | 'item' | null>(null)
 
   function load() {
@@ -520,9 +524,24 @@ function CampaignItemsSection({ campaignId }: { campaignId: string }) {
     load()
   }
 
+  async function saveDescription(item: CampaignItem) {
+    setSaving(true)
+    setError('')
+    const result = await editCampaignItemDescription(campaignId, item, description)
+    setSaving(false)
+    if (!result.ok) {
+      setError('Could not save. Check your connection and try again. If the item changed, copy your draft and reload.')
+      return
+    }
+    setItems(current => current?.map(it => it.id === item.id
+      ? { ...it, updatedAt: result.data.updatedAt, data: { ...it.data, description: result.data.description } }
+      : it) ?? null)
+    setEditing(null)
+  }
+
   return (
     <section className="space-y-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Shared Items</p>
         <div className="flex gap-1">
           {(['weapon', 'armor', 'item'] as const).map(k => (
@@ -542,14 +561,25 @@ function CampaignItemsSection({ campaignId }: { campaignId: string }) {
       ) : (
         <ul className="divide-y divide-border rounded-md border border-border">
           {items.map(it => (
-            <li key={it.id} className="flex items-center justify-between gap-2 px-3 py-2">
-              <span className="text-sm truncate">
+            <li key={it.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+              <span className="min-w-0 flex-1 break-words text-sm">
                 {it.data.name}
                 <span className="ml-2 text-[10px] uppercase tracking-wide text-muted-foreground">
                   {it.category.replace('_', ' ')}
                 </span>
               </span>
+              {!editing && (
+                <Button size="sm" variant="outline" aria-label={`Edit description for ${it.data.name}`}
+                  onClick={() => {
+                    setEditing(it)
+                    setDescription(it.data.description ?? '')
+                    setError('')
+                  }}>
+                  Edit description
+                </Button>
+              )}
               <button
+                disabled={editing?.id === it.id}
                 onClick={() => handleDelete(it.id)}
                 className="flex-none text-muted-foreground hover:text-destructive transition-colors"
                 title="Remove item"
@@ -557,6 +587,27 @@ function CampaignItemsSection({ campaignId }: { campaignId: string }) {
               >
                 <X className="h-4 w-4" />
               </button>
+              {editing?.id === it.id ? (
+                <div className="w-full space-y-2">
+                  <textarea
+                    autoFocus rows={4} disabled={saving}
+                    aria-label={`Description for ${it.data.name}`}
+                    className="w-full rounded-md border border-input bg-background p-2 text-sm"
+                    value={description} onChange={e => setDescription(e.target.value)}
+                  />
+                  {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                  <div className="flex justify-end gap-2">
+                    <Button size="sm" variant="outline" disabled={saving} onClick={() => setEditing(null)}>Cancel</Button>
+                    <Button size="sm" disabled={saving} onClick={() => saveDescription(editing)}>
+                      {saving ? 'Saving…' : 'Save'}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <p className="w-full whitespace-pre-wrap break-words text-sm text-muted-foreground">
+                  {it.data.description || 'No description yet.'}
+                </p>
+              )}
             </li>
           ))}
         </ul>

@@ -1,12 +1,13 @@
 import {
   getEmail, isCampaignDm, isCampaignMember,
-  json, unauthorized, forbidden, badRequest, type Env,
+  json, unauthorized, forbidden, badRequest, notFound, conflict, type Env,
 } from '../../../_lib/auth'
 import { validateCampaignItem } from '../../../../shared/itemValidation'
 
 // DM-created shared homebrew items for a campaign (#12). Campaign-scoped:
 //   GET    — any member: the active item list (merged into their catalog client-side)
 //   POST   — DM only: create an item
+//   PATCH  — DM only: change an active item's description
 //   DELETE — DM only: soft-delete an item (?itemId=…)
 // Authority is recomputed from the verified Access email on every request; the
 // client never asserts its own role. `data` is shape-guarded before storage so a
@@ -90,6 +91,42 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, params }
     .run()
 
   return json({ id: itemId, category: valid.category, data: valid.data, createdBy: email, updatedAt: now })
+}
+
+export const onRequestPatch: PagesFunction<Env> = async ({ request, env, params }) => {
+  const email = await getEmail(request, env)
+  if (!email) return unauthorized()
+  const id = String(params.id)
+  if (!(await isCampaignDm(env, id, email))) return forbidden('Only the DM can edit campaign items')
+
+  let body: unknown
+  try { body = await request.json() } catch { return badRequest('Invalid JSON') }
+  if (!body || typeof body !== 'object') return badRequest('Invalid edit')
+  const { itemId, description, updatedAt } = body as Record<string, unknown>
+  if (typeof itemId !== 'string' || !itemId || typeof description !== 'string' ||
+      !Number.isSafeInteger(updatedAt)) return badRequest('Invalid edit')
+
+  const row = await env.DB.prepare(
+    'SELECT data, category, updated_at FROM campaign_items WHERE id = ? AND campaign_id = ? AND deleted = 0',
+  ).bind(itemId, id).first<Pick<ItemRow, 'data' | 'category' | 'updated_at'>>()
+  if (!row) return notFound()
+  if (row.updated_at !== updatedAt) return conflict('Item changed')
+
+  let data: unknown
+  try { data = JSON.parse(row.data) } catch { return badRequest('Invalid stored item') }
+  if (!data || typeof data !== 'object') return badRequest('Invalid stored item')
+  const next = { ...data, description: description.trim() }
+  if (!validateItemBody({ category: row.category, data: next })) return badRequest('Invalid or oversized item')
+
+  const now = Math.max(Date.now(), row.updated_at + 1)
+  const result = await env.DB.prepare(
+    `UPDATE campaign_items SET data = ?, updated_at = ?
+     WHERE id = ? AND campaign_id = ? AND deleted = 0 AND updated_at = ?
+       AND EXISTS (SELECT 1 FROM campaigns WHERE id = campaign_items.campaign_id
+                   AND deleted = 0 AND dm_email = ? COLLATE NOCASE)`,
+  ).bind(JSON.stringify(next), now, itemId, id, updatedAt, email).run()
+  if (!result.meta.changes) return conflict('Item or campaign changed')
+  return json({ description: next.description, updatedAt: now })
 }
 
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env, params }) => {
