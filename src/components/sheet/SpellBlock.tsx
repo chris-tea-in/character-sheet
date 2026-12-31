@@ -143,7 +143,7 @@ function SpellRow({
 
   return (
     <div className="border-b border-border last:border-0">
-      <div className="flex items-center gap-2 py-2">
+      <div className="flex flex-wrap items-center gap-2 py-2">
         <span
           className="text-[10px] font-bold px-1.5 py-0.5 rounded flex-none"
           style={{ background: 'var(--color-surface-2)', color: 'var(--color-accent-gold)' }}
@@ -163,9 +163,14 @@ function SpellRow({
 
         <button
           onClick={() => setExpanded(e => !e)}
-          className="flex-1 text-left text-sm font-medium hover:opacity-75 truncate"
+          className="min-w-24 flex-1 text-left text-sm font-medium hover:opacity-75"
         >
-          {spell?.name ?? normalizeSlug(charSpell.slug)}
+          <span className="block truncate">{spell?.name ?? normalizeSlug(charSpell.slug)}</span>
+          {spell?.school && (
+            <span className="block text-xs font-normal capitalize text-muted-foreground">
+              {spell.school}
+            </span>
+          )}
         </button>
 
         {homebrew && (
