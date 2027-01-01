@@ -64,7 +64,22 @@ function HpSection({
   onOpenBreakdown: () => void
 }) {
   const { currentHp, maxHp, tempHp } = character
-  const [adjustOpen, setAdjustOpen] = useState(false)
+  type HpTarget = 'Current HP' | 'Temp HP'
+  const [adjustTarget, setAdjustTarget] = useState<HpTarget | null>(null)
+
+  function adjustButton(target: HpTarget) {
+    return (
+      <button
+        type="button"
+        onClick={() => setAdjustTarget(target)}
+        className="text-[10px] text-muted-foreground hover:text-foreground transition-colors flex items-center gap-0.5"
+        aria-label={`Adjust ${target} by amount`}
+        title="Enter an amount to add or subtract"
+      >
+        <Pencil className="h-2.5 w-2.5" /> adjust by amount
+      </button>
+    )
+  }
 
   // BUG-91: mirror the Speed stepper (BUG-90). Back-solving the base maxHP by subtracting
   // the derived bonus is exact only when maxHP is purely additive; under Exhaustion 4+
@@ -123,13 +138,7 @@ function HpSection({
               +
             </button>
           </div>
-          <button
-            onClick={() => setAdjustOpen(true)}
-            className="text-[10px] text-muted-foreground hover:text-foreground transition-colors flex items-center gap-0.5"
-            title="Enter an amount to add or subtract"
-          >
-            <Pencil className="h-2.5 w-2.5" /> adjust by amount
-          </button>
+          {adjustButton('Current HP')}
           {hpColor && (
             <span className="text-xs" style={{ color: hpColor }}>
               {currentHp <= 0 ? 'Unconscious' : 'Bloodied'}
@@ -180,14 +189,21 @@ function HpSection({
             max={999}
             size="sm"
           />
+          {adjustButton('Temp HP')}
         </div>
       </div>
 
       <ValueAdjustModal
-        open={adjustOpen}
-        label="HP"
-        onClose={() => setAdjustOpen(false)}
-        onApply={delta => changeHp(delta)}
+        open={adjustTarget !== null}
+        label={adjustTarget ?? 'HP'}
+        onClose={() => setAdjustTarget(null)}
+        onApply={delta => {
+          if (adjustTarget === 'Temp HP') {
+            onSave({ tempHp: Math.min(999, Math.max(0, tempHp + delta)) })
+          } else {
+            changeHp(delta)
+          }
+        }}
       />
     </div>
   )
