@@ -766,8 +766,8 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
             </Button>
           </DialogFooter>
 
-          {/* Keep the portaled picker inside this dialog’s React tree so a touch
-              that closes the picker cannot also dismiss the level-up dialog. */}
+          {/* Keep all portaled pickers inside this dialog’s React tree so a touch
+              that closes a picker cannot also dismiss the level-up dialog. */}
           {(() => {
             const info = featurePickerKey ? featureGroups.find(g => g.group.key === featurePickerKey) : null
             if (!info) return null
@@ -815,98 +815,98 @@ export function LevelUpDialog({ character, effectiveAbilities, classRecord, newL
               />
             )
           })()}
+
+          <SelectionList
+            entries={subclassEntries}
+            value={selectedSubclass?.slug ?? ''}
+            title={`Choose ${classRecord.name} Subclass`}
+            open={subclassPickerOpen}
+            onClose={() => setSubclassPickerOpen(false)}
+            onSelect={slug => {
+              setChosenSubclass(slug)
+              setSubclassPickerOpen(false)
+            }}
+          />
+
+          {/* Spell picker */}
+          <SelectionList
+            entries={spellEntries.filter(entry => !newSpells.includes(entry.slug))}
+            value=""
+            title={`Choose Spell${spellsStillNeeded > 1 ? 's' : ''}`}
+            open={spellPickerOpen}
+            onClose={() => setSpellPickerOpen(false)}
+            onSelect={slug => {
+              if (newSpells.length < spellIncrease.spells) {
+                setNewSpells(s => s.includes(slug) || s.length >= spellIncrease.spells ? s : [...s, slug])
+              }
+              if (newSpells.length + 1 >= spellIncrease.spells) setSpellPickerOpen(false)
+            }}
+            groupOrder={LEVEL_GROUP_ORDER}
+          />
+
+          {/* Cantrip picker */}
+          <SelectionList
+            entries={cantripEntries.filter(entry => !newCantrips.includes(entry.slug))}
+            value=""
+            title="Choose Cantrip"
+            open={cantripPickerOpen}
+            onClose={() => setCantripPickerOpen(false)}
+            onSelect={slug => {
+              if (newCantrips.length < spellIncrease.cantrips) {
+                setNewCantrips(c => c.includes(slug) || c.length >= spellIncrease.cantrips ? c : [...c, slug])
+              }
+              if (newCantrips.length + 1 >= spellIncrease.cantrips) setCantripPickerOpen(false)
+            }}
+            groupOrder={['Cantrip']}
+          />
+
+          {/* Feat picker */}
+          <SelectionList
+            entries={Object.entries(allFeats)
+              .filter(([key]) => !character.feats.includes(key))
+              .map(([key, feat]) => ({
+                slug: key,
+                warning: feat.prerequisites.length && !meetsFeatPrerequisites(feat, featPrereqCtx)
+                  ? 'Req not met'
+                  : undefined,
+                detail: {
+                  name: feat.name,
+                  subtitle: feat.prerequisites.length ? `Prerequisite: ${feat.prerequisites.join(', ')}` : undefined,
+                  description: feat.description,
+                  sections: [],
+                },
+              }))}
+            value={chosenFeat ?? ''}
+            title="Choose Feat"
+            open={featPickerOpen}
+            onClose={() => setFeatPickerOpen(false)}
+            onSelect={key => {
+              setChosenFeat(key)
+              setFeatAsiChoice(null)
+              setFeatSkillChoices([])
+              setFeatExpertiseChoice(null)
+              setFeatPickerOpen(false)
+            }}
+          />
+
+          {/* Feat detail popup */}
+          {chosenFeat && chosenFeatData && (
+            <DetailPopup
+              item={{
+                name: chosenFeatData.name,
+                subtitle: chosenFeatData.prerequisites.length
+                  ? `Prerequisite: ${chosenFeatData.prerequisites.join(', ')}`
+                  : undefined,
+                description: chosenFeatData.description,
+                sections: [],
+              }}
+              mode="view"
+              open={featDetailOpen}
+              onClose={() => setFeatDetailOpen(false)}
+            />
+          )}
         </DialogContent>
       </Dialog>
-
-      <SelectionList
-        entries={subclassEntries}
-        value={selectedSubclass?.slug ?? ''}
-        title={`Choose ${classRecord.name} Subclass`}
-        open={subclassPickerOpen}
-        onClose={() => setSubclassPickerOpen(false)}
-        onSelect={slug => {
-          setChosenSubclass(slug)
-          setSubclassPickerOpen(false)
-        }}
-      />
-
-      {/* Spell picker */}
-      <SelectionList
-        entries={spellEntries.filter(entry => !newSpells.includes(entry.slug))}
-        value=""
-        title={`Choose Spell${spellsStillNeeded > 1 ? 's' : ''}`}
-        open={spellPickerOpen}
-        onClose={() => setSpellPickerOpen(false)}
-        onSelect={slug => {
-          if (newSpells.length < spellIncrease.spells) {
-            setNewSpells(s => s.includes(slug) || s.length >= spellIncrease.spells ? s : [...s, slug])
-          }
-          if (newSpells.length + 1 >= spellIncrease.spells) setSpellPickerOpen(false)
-        }}
-        groupOrder={LEVEL_GROUP_ORDER}
-      />
-
-      {/* Cantrip picker */}
-      <SelectionList
-        entries={cantripEntries.filter(entry => !newCantrips.includes(entry.slug))}
-        value=""
-        title="Choose Cantrip"
-        open={cantripPickerOpen}
-        onClose={() => setCantripPickerOpen(false)}
-        onSelect={slug => {
-          if (newCantrips.length < spellIncrease.cantrips) {
-            setNewCantrips(c => c.includes(slug) || c.length >= spellIncrease.cantrips ? c : [...c, slug])
-          }
-          if (newCantrips.length + 1 >= spellIncrease.cantrips) setCantripPickerOpen(false)
-        }}
-        groupOrder={['Cantrip']}
-      />
-
-      {/* Feat picker */}
-      <SelectionList
-        entries={Object.entries(allFeats)
-          .filter(([key]) => !character.feats.includes(key))
-          .map(([key, feat]) => ({
-            slug: key,
-            warning: feat.prerequisites.length && !meetsFeatPrerequisites(feat, featPrereqCtx)
-              ? 'Req not met'
-              : undefined,
-            detail: {
-              name: feat.name,
-              subtitle: feat.prerequisites.length ? `Prerequisite: ${feat.prerequisites.join(', ')}` : undefined,
-              description: feat.description,
-              sections: [],
-            },
-          }))}
-        value={chosenFeat ?? ''}
-        title="Choose Feat"
-        open={featPickerOpen}
-        onClose={() => setFeatPickerOpen(false)}
-        onSelect={key => {
-          setChosenFeat(key)
-          setFeatAsiChoice(null)
-          setFeatSkillChoices([])
-          setFeatExpertiseChoice(null)
-          setFeatPickerOpen(false)
-        }}
-      />
-
-      {/* Feat detail popup */}
-      {chosenFeat && chosenFeatData && (
-        <DetailPopup
-          item={{
-            name: chosenFeatData.name,
-            subtitle: chosenFeatData.prerequisites.length
-              ? `Prerequisite: ${chosenFeatData.prerequisites.join(', ')}`
-              : undefined,
-            description: chosenFeatData.description,
-            sections: [],
-          }}
-          mode="view"
-          open={featDetailOpen}
-          onClose={() => setFeatDetailOpen(false)}
-        />
-      )}
     </>
   )
 }

@@ -2,7 +2,6 @@
 import { chromium, devices } from 'playwright'
 import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
-import assert from 'node:assert/strict'
 
 const origin = 'http://localhost'
 const contentTypes = {
@@ -12,16 +11,21 @@ const contentTypes = {
   '.json': 'application/json',
   '.wasm': 'application/wasm',
 }
+// Pass --bard to test a delayed subclass choice followed by learning a spell.
+const bard = process.argv.includes('--bard')
+const fixture = bard ? 'bard' : 'champion'
+const className = bard ? 'Bard' : 'Fighter'
+const subclass = bard ? null : 'battle-master'
+const picks = bard ? [/^Raulothim['’]s Psychic Lance$/] : ['Precision Attack', 'Riposte']
 const seed = JSON.parse(await readFile(
-  new URL('../.agents/skills/verify/drivers/verify-champion.json', import.meta.url), 'utf8',
+  new URL(`../.agents/skills/verify/drivers/verify-${fixture}.json`, import.meta.url), 'utf8',
 ))
-const name = 'Regression Battle Master'
-const maneuvers = ['Precision Attack', 'Riposte']
+const name = `Regression ${className}`
 Object.assign(seed.character, {
   name,
   level: 6,
-  subclass: 'battle-master',
-  classes: [{ classSlug: 'fighter', subclassSlug: 'battle-master', level: 6 }],
+  subclass,
+  classes: [{ classSlug: seed.character.class, subclassSlug: subclass, level: 6 }],
 })
 
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL })
@@ -44,34 +48,46 @@ try {
   await page.getByRole('button', { name: 'Got it', exact: true }).tap()
   await page.getByRole('button', { name: 'Data', exact: true }).tap()
   await page.locator('input[type="file"][accept=".json"]').setInputFiles({
-    name: 'fighter.json',
+    name: 'character.json',
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(seed)),
   })
   await page.getByText(name, { exact: true }).first().tap()
   const levelRow = page.getByText('Level', { exact: true }).locator('..')
   await levelRow.getByRole('button', { name: '+', exact: true }).tap()
-  await page.getByRole('dialog').getByRole('button', { name: /Fighter/ }).tap()
+  await page.getByRole('dialog').getByRole('button', { name: new RegExp(className) }).tap()
   const levelUp = page.getByRole('dialog', { name: 'Level 7!', exact: true })
-  await levelUp.getByRole('button', { name: /Choose maneuvers/i }).tap()
-  const picker = page.getByRole('dialog', { name: 'Choose Maneuvers', exact: true })
-  for (const maneuver of maneuvers) {
-    await picker.getByText(maneuver, { exact: true }).tap()
-    await page.getByRole('dialog', { name: maneuver, exact: true })
+  if (bard) {
+    await levelUp.getByRole('button', { name: 'Choose Subclass' }).tap()
+    await page.getByRole('dialog', { name: 'Choose Bard Subclass' })
+      .getByText(/College of Lore/i).first().tap()
+    await page.getByRole('dialog', { name: /College of Lore/i })
+      .getByRole('button', { name: 'Select', exact: true }).tap()
+    await levelUp.getByRole('button', { name: /Change .*College of Lore/i }).waitFor()
+  }
+  await levelUp.getByRole('button', { name: bard ? /Choose spell/i : /Choose maneuvers/i }).tap()
+  const picker = page.getByRole('dialog', { name: bard ? 'Choose Spell' : 'Choose Maneuvers', exact: true })
+  for (const pick of picks) {
+    await picker.getByText(pick, { exact: true }).tap()
+    await page.getByRole('dialog', { name: pick, exact: true })
       .getByRole('button', { name: 'Select', exact: true }).tap()
   }
 
-  for (const maneuver of maneuvers) {
-    await levelUp.getByText(`${maneuver} ✕`, { exact: true }).waitFor()
+  for (const pick of picks) {
+    await levelUp.getByText(bard ? /Psychic Lance ✕$/ : `${pick} ✕`, { exact: true }).waitFor()
   }
   await levelUp.getByRole('button', { name: 'Level Up!', exact: true }).tap()
   await levelUp.waitFor({ state: 'hidden' })
   await page.reload()
-  await page.getByText('Fighter 7', { exact: true }).waitFor()
-  for (const maneuver of maneuvers) {
-    assert.equal(await page.getByText(maneuver, { exact: true }).first().isVisible(), true)
+  await page.getByText(`${className} 7`, { exact: true }).waitFor()
+  if (bard) {
+    await page.getByText(/College of Lore/i).first().waitFor()
+    await page.getByText('Spells', { exact: true }).first().tap()
   }
-  console.log('PASS: mobile taps keep both maneuvers in the dialog and save Fighter 7 with both picks')
+  for (const pick of picks) {
+    await page.getByText(pick, { exact: true }).first().waitFor()
+  }
+  console.log(`PASS: mobile level-up saves ${className} 7 with all selections`)
 } finally {
   await browser.close()
 }

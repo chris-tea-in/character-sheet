@@ -961,9 +961,7 @@ function buildGearEntries(gear: AdventuringGearItem[]): SelectionEntry[] {
 }
 
 export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalog, classRecord }: Props) {
-  const [weaponPickerOpen, setWeaponPickerOpen] = useState(false)
-  const [armorPickerOpen, setArmorPickerOpen] = useState(false)
-  const [gearPickerOpen, setGearPickerOpen] = useState(false)
+  const [catalogKind, setCatalogKind] = useState<'weapon' | 'armor' | 'item' | null>(null)
   // Custom weapon/armor creation dialog (null = closed).
   const [customDialog, setCustomDialog] = useState<'weapon' | 'armor' | 'item' | null>(null)
   const [editCustom, setEditCustom] = useState<{ kind: CustomItemKind; def: WeaponItem | ArmorItem | WondrousItem } | null>(null)
@@ -971,9 +969,6 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
   const [currencyModal, setCurrencyModal] = useState<keyof Currency | null>(null)
   // Container (bag of holding etc.) whose inventory dialog is open (null = closed).
   const [openContainerId, setOpenContainerId] = useState<string | null>(null)
-  // When set, the next catalog/custom add drops the item INTO this container instead
-  // of onto the person (driven by the open container's "Add" buttons).
-  const [addTargetContainerId, setAddTargetContainerId] = useState<string | null>(null)
   // Item awaiting a "move to which bag?" choice (only when >1 container exists).
   const [moveChooserItem, setMoveChooserItem] = useState<EquipmentItem | null>(null)
   // Consumable healing (potions) dispatches a heal roll through the shared modal.
@@ -1101,9 +1096,8 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
     const newItem: EquipmentItem = { id: generateId(), name, quantity: 1 }
     if (displayCategory) newItem.displayCategory = displayCategory
     // When a container's "Add" button opened the picker, drop the item into the bag.
-    if (addTargetContainerId) newItem.containerId = addTargetContainerId
+    if (openContainerId) newItem.containerId = openContainerId
     onSave({ equipment: [...character.equipment, newItem] })
-    setAddTargetContainerId(null)
     // A variable-base ("any sword / any armor") magic item has no fixed stats until
     // the player picks the mundane base it's forged from. Prompt for that the moment
     // it's added — not just when it's later equipped/attuned (the toggleActive path).
@@ -1375,6 +1369,58 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
     : []
   const promptKind = basePrompt ? baseKind(basePrompt) : null
 
+  // Keep every picker (including follow-up base choices) in the active dialog's
+  // React tree so a mobile tap that closes it cannot also dismiss the bag.
+  const closeCatalog = () => setCatalogKind(null)
+  const equipmentChoices = (
+    <>
+      <SelectionList
+        entries={[]}
+        value=""
+        title={catalogKind === 'weapon' ? 'Add Weapon' : catalogKind === 'armor' ? 'Add Armor' : 'Add Item'}
+        open={catalogKind !== null}
+        onClose={closeCatalog}
+        onBack={openContainerId ? closeCatalog : undefined}
+        backLabel="Back to bag"
+        tabs={catalogKind === 'weapon' ? weaponTabs : catalogKind === 'armor' ? armorTabs : itemsTabs}
+        onSelect={name => {
+          const wondrous = catalogKind === 'item' && wondrousItemByName.has(name.toLowerCase())
+          addItem(name, wondrous ? 'item' : undefined)
+        }}
+      />
+
+      {/* Centralized base picker for variable-base ("any sword / any armor") items */}
+      <SelectionList
+        entries={basePickerEntries}
+        value={(bpKind === 'weapon' ? basePickerItem?.baseWeapon : basePickerItem?.baseArmor) ?? ''}
+        title={bpKind === 'armor' ? 'Choose Base Armor' : 'Choose Base Weapon'}
+        open={!!basePickerItem}
+        onClose={() => setBasePickerItem(null)}
+        onSelect={name => {
+          if (basePickerItem) updateItem(basePickerItem.id, bpKind === 'weapon' ? { baseWeapon: name } : { baseArmor: name })
+          setBasePickerItem(null)
+        }}
+      />
+
+      {/* Prompt shown when a variable-base item is activated without a base chosen */}
+      <InfoPopup
+        open={!!basePrompt}
+        onClose={() => setBasePrompt(null)}
+        title={`Choose a base ${promptKind === 'armor' ? 'armor' : 'weapon'}`}
+        description={basePrompt
+          ? `"${basePrompt.name}" is forged from any ${promptKind === 'armor' ? 'armor' : 'weapon'} — pick the base it's built on so its ${promptKind === 'armor' ? 'AC' : 'damage'} applies. Until you do, it falls back to ${promptKind === 'armor' ? 'your manual AC entry' : 'the default damage'}.`
+          : ''}
+      >
+        <Button onClick={() => { setBasePickerItem(basePrompt); setBasePrompt(null) }}>
+          Choose base
+        </Button>
+        <Button variant="outline" onClick={() => setBasePrompt(null)}>
+          Later
+        </Button>
+      </InfoPopup>
+    </>
+  )
+
   return (
     <section className="space-y-3">
       <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -1459,7 +1505,7 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setWeaponPickerOpen(true)}
+            onClick={() => setCatalogKind('weapon')}
             className="text-muted-foreground hover:text-foreground"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1491,7 +1537,7 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setArmorPickerOpen(true)}
+            onClick={() => setCatalogKind('armor')}
             className="text-muted-foreground hover:text-foreground"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1526,7 +1572,7 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setGearPickerOpen(true)}
+            onClick={() => setCatalogKind('item')}
             className="text-muted-foreground hover:text-foreground"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1622,95 +1668,18 @@ export function EquipmentBlock({ character, derived, onSave, catalog: baseCatalo
         onEdit={updateCustomDef}
       />
 
-      <SelectionList
-        entries={[]}
-        value=""
-        title="Add Weapon"
-        open={weaponPickerOpen}
-        onClose={() => { setWeaponPickerOpen(false); setAddTargetContainerId(null) }}
-        onBack={addTargetContainerId ? () => { setWeaponPickerOpen(false); setAddTargetContainerId(null) } : undefined}
-        backLabel="Back to bag"
-        tabs={weaponTabs}
-        onSelect={name => {
-          addItem(name)
-          setWeaponPickerOpen(false)
-        }}
-      />
-      <SelectionList
-        entries={[]}
-        value=""
-        title="Add Armor"
-        open={armorPickerOpen}
-        onClose={() => { setArmorPickerOpen(false); setAddTargetContainerId(null) }}
-        onBack={addTargetContainerId ? () => { setArmorPickerOpen(false); setAddTargetContainerId(null) } : undefined}
-        backLabel="Back to bag"
-        tabs={armorTabs}
-        onSelect={name => {
-          addItem(name)
-          setArmorPickerOpen(false)
-        }}
-      />
-      <SelectionList
-        entries={[]}
-        value=""
-        title="Add Item"
-        open={gearPickerOpen}
-        onClose={() => { setGearPickerOpen(false); setAddTargetContainerId(null) }}
-        onBack={addTargetContainerId ? () => { setGearPickerOpen(false); setAddTargetContainerId(null) } : undefined}
-        backLabel="Back to bag"
-        tabs={itemsTabs}
-        onSelect={name => {
-          addItem(name, wondrousItemByName.has(name.toLowerCase()) ? 'item' : undefined)
-          setGearPickerOpen(false)
-        }}
-      />
-
-      {/* Centralized base picker for variable-base ("any sword / any armor") items */}
-      <SelectionList
-        entries={basePickerEntries}
-        value={(bpKind === 'weapon' ? basePickerItem?.baseWeapon : basePickerItem?.baseArmor) ?? ''}
-        title={bpKind === 'armor' ? 'Choose Base Armor' : 'Choose Base Weapon'}
-        open={!!basePickerItem}
-        onClose={() => setBasePickerItem(null)}
-        onSelect={name => {
-          if (basePickerItem) updateItem(basePickerItem.id, bpKind === 'weapon' ? { baseWeapon: name } : { baseArmor: name })
-          setBasePickerItem(null)
-        }}
-      />
-
-      {/* Prompt shown when a variable-base item is activated without a base chosen */}
-      <InfoPopup
-        open={!!basePrompt}
-        onClose={() => setBasePrompt(null)}
-        title={`Choose a base ${promptKind === 'armor' ? 'armor' : 'weapon'}`}
-        description={basePrompt
-          ? `"${basePrompt.name}" is forged from any ${promptKind === 'armor' ? 'armor' : 'weapon'} — pick the base it's built on so its ${promptKind === 'armor' ? 'AC' : 'damage'} applies. Until you do, it falls back to ${promptKind === 'armor' ? 'your manual AC entry' : 'the default damage'}.`
-          : ''}
-      >
-        <Button onClick={() => { setBasePickerItem(basePrompt); setBasePrompt(null) }}>
-          Choose base
-        </Button>
-        <Button variant="outline" onClick={() => setBasePrompt(null)}>
-          Later
-        </Button>
-      </InfoPopup>
-
-      {/* Container (bag of holding etc.) inventory: contents, coin pouch, bulk import,
-          and add. Catalog adds delegate back to the pickers above via addTargetContainerId. */}
+      {openContainerId === null && equipmentChoices}
       <ContainerInventoryDialog
         open={openContainerId !== null}
         container={character.equipment.find(e => e.id === openContainerId) ?? null}
         character={character}
         catalog={catalog}
         onSave={onSave}
-        onClose={() => { setOpenContainerId(null); setAddTargetContainerId(null) }}
-        onAddCatalog={kind => {
-          setAddTargetContainerId(openContainerId)
-          if (kind === 'weapon') setWeaponPickerOpen(true)
-          else if (kind === 'armor') setArmorPickerOpen(true)
-          else setGearPickerOpen(true)
-        }}
-      />
+        onClose={() => setOpenContainerId(null)}
+        onAddCatalog={setCatalogKind}
+      >
+        {equipmentChoices}
+      </ContainerInventoryDialog>
 
       {/* "Move to which bag?" — only shown when more than one container exists. */}
       <InfoPopup

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { Plus, X, ArrowLeft, PackageOpen, ArrowDownToLine } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,6 +22,7 @@ interface Props {
   catalog: EquipmentData | null
   onSave: (changes: Partial<NewCharacter>) => void
   onClose: () => void
+  children: ReactNode
   // Open the parent's existing catalog picker, targeted at this container.
   onAddCatalog: (kind: 'weapon' | 'armor' | 'item') => void
 }
@@ -34,7 +35,7 @@ const fieldClass =
 const GROUP_ORDER = ['Weapons', 'Armor', ...ITEM_TYPE_ORDER, 'Gear'] as const
 
 export function ContainerInventoryDialog({
-  open, container, character, catalog, onSave, onClose, onAddCatalog,
+  open, container, character, catalog, onSave, onClose, onAddCatalog, children,
 }: Props) {
   const [mode, setMode] = useState<'main' | 'import' | 'custom'>('main')
   // Bulk-import selection (ids of on-person items checked to move in).
@@ -389,6 +390,7 @@ export function ContainerInventoryDialog({
             </div>
           )}
         </div>
+        {children}
       </DialogContent>
     </Dialog>
   )
