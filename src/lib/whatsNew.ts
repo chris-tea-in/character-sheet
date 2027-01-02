@@ -7,10 +7,26 @@ export interface WhatsNewEntry {
   version: string        // ordered id, newest first (e.g. a release date)
   title?: string         // optional short heading
   notice?: { title: string; text: string }
-  changes: string[]      // user-friendly bullets — what the player will see
+  changes: (string | { highlight: string; detail: string })[]      // user-friendly bullets — what the player will see
 }
 
 export const WHATS_NEW: WhatsNewEntry[] = [
+  {
+    version: '2026-12-12',
+    title: 'Multiclass leveling, spellcasting, and editable notes',
+    changes: [
+      {
+        highlight: 'Removing a level from an older character?',
+        detail: 'If its history is incomplete, choose “Remove level only” to keep everything it gained, or “Choose gains to remove” to pick what comes off the sheet.',
+      },
+      'On mobile, choosing a class feature now returns you to the open level-up dialog with your picks intact.',
+      {
+        highlight: 'Tap the pencil beside a campaign or personal note',
+        detail: 'to edit its text.',
+      },
+      'On the Spells tab, choose a spellcasting class to manage its spells. If two classes grant the same spell, each uses its own casting ability for attack rolls and save DCs.',
+    ],
+  },
   {
     version: '2026-09-05',
     title: 'Easier access to combat details',
