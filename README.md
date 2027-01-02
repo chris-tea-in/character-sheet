@@ -36,6 +36,13 @@ npm run typecheck:functions
 
 The reference-data source and generated catalog files are intentionally not included in this public repository. `PUBLIC_BUILD_MODE=1` creates a minimal empty catalog for contributor checks; it does not include game content. See [development notes](docs/DEVELOPMENT.md) and [data and licensing](docs/DATA_AND_LICENSING.md).
 
+## Cloud development and releases
+
+Public CI builds empty catalogs. Maintainers can publish a full build from a phone
+using the manual **Publish character sheet** workflow in the private data repository.
+GitHub runs the build and deployment. A push or merge alone leaves production unchanged.
+See [release instructions](AGENTS.md#step-11-deployment) and [development checks](docs/DEVELOPMENT.md).
+
 ## Privacy and data
 
 Character data is stored locally in the browser by default. Browser storage can be cleared by the browser or device owner, so exported character files and database backups are the portable backup mechanism; they may include private notes and should be handled accordingly.

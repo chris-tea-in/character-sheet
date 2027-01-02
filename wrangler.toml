@@ -1,11 +1,8 @@
 # Cloudflare Pages config for the cloud character-storage backend.
 #
-# With pages_build_output_dir set, deploy and local-dev commands read this file:
-#   npm run build && wrangler pages deploy        # production (uploads ./dist + functions/)
-#   npm run build && wrangler pages dev           # local: serves ./dist + functions/ with a LOCAL D1
-#
-# `data/` and `public/data/` are gitignored, so the build must run locally (the
-# source data won't exist on a cloud runner). See CLOUD_SYNC.md for the runbook.
+# Production uses the private manual GitHub Actions workflow (AGENTS.md, Step 11).
+# It provides the catalog inputs and deploys dist/ and functions/ with --branch main.
+# Local development with local D1: npm run build && wrangler pages dev
 
 name = "dnd-character-sheet"
 compatibility_date = "2026-06-16"
