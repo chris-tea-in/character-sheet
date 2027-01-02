@@ -30,6 +30,15 @@
   > replaces it. Treat the rule above as binding even though nothing now enforces it
   > mechanically.
 
+## Cloud work
+
+For release requests, read [Step 11](#step-11-deployment) first. Production uses
+a manual GitHub Actions workflow on a hosted runner. A merge does not deploy.
+Keep restricted inputs and release details out of public PRs and logs.
+Cloud checkouts may lack the desktop vault, personal skills and local reference
+notes. Use the workspace startup instructions and current repository evidence.
+Identify missing inputs before relying on a local procedure.
+
 ## Commands
 
 ```bash
@@ -45,7 +54,7 @@ build fails (validation errors), the process exits and Vite does not start.
 ## Project Layout
 
 ```
-data/                  # Source data — gitignored, local disk only (see Data Content below)
+data/                  # Restricted source inputs, ignored by this app repository
   backgrounds/         # 48 .json files
   classes/             # 14 .json files (12 SRD + artificer + blood-hunter)
   feats/               # 105 .json files
@@ -181,7 +190,9 @@ Append to the `migrations` array in [src/storage/migrations.ts](src/storage/migr
 
 **Do not edit `public/data/` by hand.** Always edit `data/` source files and re-run `build:data`.
 
-**`data/` is gitignored.** All source JSON lives only on local disk — not committed, not pushed. Back up this directory manually if moving machines.
+**This repository ignores `data/`.** Authorized full builds use a separate private
+source checkout. Check the source revision before editing. Commit approved source
+changes in that checkout only. Never force-add the catalog to the public app.
 
 ## Types
 
@@ -230,11 +241,11 @@ stored character fields are **base values**. All racial ASIs and feat effects ar
 
 ### Design principle — Transparent, Editable Derivation (the "Modifier Ledger")
 
-**Standing direction (2026-06-24):** anything the app auto-derives or auto-grants must be (1) **traceable to its source**, (2) **individually disableable / re-enableable**, and (3) **augmentable with the player's own entry**. Nothing is silently always-on or uneditable. This holds for all three kinds of auto-applied thing — **numeric modifiers** (summed), **boolean states** (advantage/disadvantage, netted per RAW), and **set-membership grants** (proficiencies, languages, resistances, senses). The mechanism: `deriveCharacterStats` emits per-target **provenance** (`{ id, label, sourceKind, value, removable }`); a stored override layer (`disabledModifiers` + `modifierOverrides` + `customGrants`) applies as the **last** derive step — still INV-1, no write-time baking. Full spec: [BACKLOG.md](BACKLOG.md) → "Modifier Ledger"; it resolves ~15 of the Part 2 findings in [DND_RULES_REFERENCE.md](docs/reference/DND_RULES_REFERENCE.md) by construction. When adding any new derived value or grant, expose its provenance and make it ledger-editable — do not add a silent always-on bonus.
+**Standing direction (2026-06-24):** anything the app auto-derives or auto-grants must be (1) **traceable to its source**, (2) **individually disableable / re-enableable**, and (3) **augmentable with the player's own entry**. Nothing is silently always-on or uneditable. This holds for all three kinds of auto-applied thing — **numeric modifiers** (summed), **boolean states** (advantage/disadvantage, netted per RAW), and **set-membership grants** (proficiencies, languages, resistances, senses). The mechanism: `deriveCharacterStats` emits per-target **provenance** (`{ id, label, sourceKind, value, removable }`); a stored override layer (`disabledModifiers` + `modifierOverrides` + `customGrants`) applies as the **last** derive step — still INV-1, no write-time baking. Full spec: `BACKLOG.md` (local) → "Modifier Ledger"; it resolves ~15 of the Part 2 findings in `docs/reference/DND_RULES_REFERENCE.md` (local) by construction. When adding any new derived value or grant, expose its provenance and make it ledger-editable — do not add a silent always-on bonus.
 
 ## Bug Log & Codebase Invariants
 
-- [bugs.md](bugs.md) is the live bug log (audit of 2026-06-11, 52 findings; fixed entries move to its ✅ section). Its "Systemic root-cause families" table is the distilled failure-pattern catalog for this codebase.
+- `bugs.md` is the local bug log (audit of 2026-06-11, 52 findings; fixed entries move to its ✅ section). Its "Systemic root-cause families" table is the distilled failure-pattern catalog for this codebase.
 - Project skills live in `.agents/skills/` and have complete local mirrors in `.claude/skills/`. This includes **`codebase-invariants`**, which encodes the system map and invariant catalog for bug hunting and single-pass implementation; invoke it before editing anything touching character state, multiclass logic, effects, or the data pipeline, and append a new invariant whenever a fix session closes a bug family. Treat every pair as synchronized mirrors: apply each skill change to both in the same work session, then verify their relative paths and SHA-256 hashes match file by file.
 
 ## CSS Variables
@@ -280,7 +291,7 @@ BUG-25/BUG-32 in bugs.md. The `@media print` block redefines the palette for ink
 | 8b | Render-time stats refactor + severity-first bug-fix session — racial ASIs and feat effects derived in `deriveCharacterStats` (BUG-01/02/05/13/36), `classes[]` split-brain (BUG-34/35), edit-wizard data corruption (BUG-12/13/14), primary-class spell pickers and spell stats (BUG-03/11/15), magic shield AC (BUG-17), warlock `spellcasting` data (BUG-41). 16 code bugs + 1 data bug fixed; remaining findings open in bugs.md | Done |
 | 9 | Export / import (full DB + single-character JSON) | Done |
 | 10 | @media print CSS layer — light palette, Radix portal hiding, tab-panel forcing, section break avoidance in `globals.css` | Done |
-| 11 | Deployment: Cloudflare Pages (Wrangler direct upload) + Cloudflare Zero Trust Access for friend-group access control — see Pre-conditions | Pending |
+| 11 | Manual GitHub Actions release to Cloudflare Pages with Access protection | Verified 2027-01-02 |
 | 12 | `codebase-invariants` project skill — system map + invariant catalog distilled from bugs.md root-cause families, for bug hunting and single-pass implementation | Done |
 
 ## Pre-conditions & Hazards
@@ -396,67 +407,38 @@ Full-DB import must run the migration runner on the incoming blob **before** wri
 ### Step 10 — Print CSS (implemented)
 Radix UI Dialog and Popover render in `position: fixed` DOM portals at `<body>` level — they will not hide automatically. Implemented in the `@media print` block in `globals.css`: `[role="presentation"]`/`[role="dialog"]` hidden, inactive `[role="tabpanel"]`s forced visible (so all ProficienciesBlock tabs print), light palette override, `break-inside: avoid` on sections.
 
-### Step 11 — Deployment
+### Step 11 deployment
 
-**Approach: Wrangler direct upload → Cloudflare Pages + Cloudflare Zero Trust Access**
+**Verified 2027-01-02.** A GitHub-hosted runner builds the app with restricted
+data and uploads the result and Pages Functions to production. The developer's
+computer can be off. Public CI uses empty catalogs for contributor checks.
+Never deploy a `PUBLIC_BUILD_MODE=1` build.
 
-`data/` and `public/data/` are both gitignored — git-connected CI/CD cannot build this project (the source data won't exist on the cloud runner). Always build locally where `data/` exists, then upload `dist/` directly via Wrangler CLI.
+1. For cloud development, follow the workspace startup instructions. Use
+   [development checks](docs/DEVELOPMENT.md) appropriate to the available inputs.
+   An offline release rehearsal cannot publish or verify a live deployment.
+2. For an authorized release, read **Publish from a phone** in the private data
+   repository's README on GitHub. Check both repositories' current `main` commits.
+   A pinned checkout, feature branch or open PR can differ from those commits.
+3. Obtain explicit production approval separately from merge approval. Use
+   **Publish character sheet** on `main`. **Build only** is the default.
+   **Check access** tests login redirects. **Publish to production** runs the
+   build and checks before uploading. If you lack dispatch access, direct the
+   owner to the private workflow. Keep the deployment token in GitHub Actions.
+4. Check the run summary against both intended commits and the new production
+   deployment ID. Verify the site and the unique deployment URL separately.
 
-#### One-time setup
-
-1. **Install Wrangler CLI and authenticate**
-   ```bash
-   npm install -g wrangler
-   wrangler login   # opens browser OAuth — sign in to Cloudflare account
-   ```
-
-2. **Build and deploy**
-   ```bash
-   npm run build
-   wrangler pages deploy dist/ --project-name dnd-character-sheet --branch main --commit-dirty=true
-   ```
-   ⚠️ **ALWAYS pass `--branch main`.** This is a direct-upload (non-git) Pages project
-   whose **production** environment is the `main` branch label. `wrangler pages deploy`
-   otherwise tags the deployment with your *current git branch*, and any branch other
-   than `main` lands as a throwaway **Preview** URL that the friend group never sees —
-   the live site `dnd-character-sheet-e9k.pages.dev` stays stale. The git branch you're
-   on is irrelevant to where it ships; only `--branch main` puts it in production.
-   `--commit-dirty=true` just silences the "uncommitted changes" warning (the build is
-   from your working tree, by design — `data/` is gitignored). The Pages **project name
-   is `dnd-character-sheet`**. The bare `dnd-character-sheet.pages.dev` *subdomain* was taken by an unrelated project, so Cloudflare assigned the **subdomain** `https://dnd-character-sheet-e9k.pages.dev` — note the `-e9k` suffix is on the subdomain only, NOT the project name passed to `--project-name`. No `wrangler.toml` needed — the `--project-name` flag is sufficient.
-
-3. **Set up Cloudflare Zero Trust Access**
-   - Go to `https://one.dash.cloudflare.com` → Access → Applications → Add an application
-   - Type: **Self-hosted**
-   - Application domain: `dnd-character-sheet-e9k.pages.dev`, Path: blank (protects entire domain, including `/data/*.json`)
-   - Policy: Action = Allow, rule = Emails → enter each friend's email address
-   - Session duration: 24 hours or 1 week (so friends don't re-auth every visit)
-   - Enable One-time PIN as an identity provider if any friend lacks Google/GitHub
-   - Free tier allows up to 50 users in Zero Trust
-
-#### Verification — do this before sharing the URL
-
-```bash
-curl -I https://dnd-character-sheet-e9k.pages.dev/data/classes.json
+```sh
+curl -sSI "$SITE_URL/data/classes.json"
+curl -sSI "$DEPLOYMENT_URL/data/classes.json"
 ```
 
-**Expected (correct):** `HTTP/2 302` redirecting to the Cloudflare Access login page.
-
-**Wrong (misconfigured):** `HTTP/2 200` with `content-type: application/json` — the data files are unprotected. If this happens, verify the Access Application domain exactly matches the Pages URL and the policy is set to Allow only the allowlisted emails.
-
-#### Redeployment (any future update)
-```bash
-npm run build
-wrangler pages deploy dist/ --project-name dnd-character-sheet --branch main --commit-dirty=true
-```
-**Never omit `--branch main`** — without it a deploy from any feature branch goes to a
-Preview URL, not the live production site (see the warning above). Confirm afterward with
-`wrangler pages deployment list --project-name dnd-character-sheet` that the newest row is
-`Environment: Production`.
-
-#### Notes
-- PWA `CacheFirst` strategy caches `/data/*.json` after the first authenticated visit. Subsequent loads serve from the browser cache — this is not an auth bypass, the initial fetch was gated.
-- Custom domain: add a domain to Cloudflare DNS and CNAME it at the Pages deployment if a cleaner URL is wanted. Cloudflare Access works identically on custom domains.
+Use the HTTPS origins from the authorized release record. Both requests must
+return HTTP 302 to the team's Cloudflare Access login. HTTP 200 exposes the
+catalog. Stop further releases, restore protection and check previous URLs.
+If a run fails after upload, inspect the live deployment before retrying.
+Follow **Setup and recovery** in the private runbook. Pages rollback leaves D1
+unchanged.
 
 ## Reference Data Notes
 
@@ -493,17 +475,17 @@ All former staging files resolved 2026-06-13 (BUG-42/43/44 fixed): `_gap_*` were
 
 Class roster: `barbarian`, `bard`, `cleric`, `druid`, `fighter`, `monk`, `paladin`, `ranger`, `rogue`, `sorcerer`, `warlock`, `wizard`, `artificer`, `blood-hunter`
 
-**`data/` is gitignored** — these files are not version-controlled. Manual backup required when changing machines.
+For current catalog inputs, see [Data Pipeline](#data-pipeline).
 
 ## Approved project continuity — 2026-09-05
 
-For implementation resume, project status, handoff, and milestone closeout, use
-the personal `project-resume` skill. Its canonical workflow is:
+For implementation resume, project status, handoff, and milestone closeout,
+use the personal `project-resume` skill when available. On the desktop it
+references `Agent-System/Project Workflow.md` in the local vault. For cloud
+sessions without that skill, follow the workspace checks and [Cloud work](#cloud-work).
 
-`C:\Users\buyp1\Workspace\Workspace-vault\Agent-System\Project Workflow.md`
-
-Before the first Node build/test in a new checkout or changed environment, use
-its runtime preflight. Check project-required local inputs as well: for D&D,
+Before the first Node build/test in a new checkout or changed environment, run
+the available runtime preflight. Check project-required local inputs as well: for D&D,
 include `data`; never assume ignored dependencies or data exist in a worktree.
 Skip this workflow for ordinary conceptual answers.
 
